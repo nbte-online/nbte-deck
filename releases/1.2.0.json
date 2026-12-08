@@ -1,0 +1,12 @@
+{
+  "name": "Deck",
+  "version": "1.2.0",
+  "sha256": "44ddfd0138f756db6afeadf3cb65daeee4df5ad18182772590120adeed463013",
+  "bytes": 296185,
+  "files": 6,
+  "released": "2026-12-03",
+  "notes": [
+    "Перша версія з записом релізу (базова лінія 2026-12-03)"
+  ],
+  "requires": []
+}

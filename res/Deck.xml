@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Deck: "App Installer" in Vehicle Info. Ids shared with src/deck_app.cpp. -->
+<pluginApps>
+  <pluginApp applicationType="Custom" applicationWeight="213" entryButtonFocusID="32765" insertStateID="3" text="App Installer">
+    <entryButton id="6" action="600" />
+    <actions>
+      <hmiAction id="600" target="650" />
+      <raAction id="601" />
+      <raAction id="602" />
+      <raAction id="603" />
+      <raAction id="604" />
+      <hmiAction id="605" target="660" />
+      <hmiAction id="606" target="670" />
+    </actions>
+    <models>
+      <raDataModel id="611" />
+      <raDataModel id="612" />
+      <raDataModel id="613" />
+      <raDataModel id="614" />
+      <raDataModel id="615" />
+      <raDataModel id="616" />
+      <raDataModel id="617" />
+      <raDataModel id="618" />
+    </models>
+    <events>
+      <!-- shows the main screen: fired when the Apps list opens this app (sdk nbte_apps.hpp) -->
+      <focusEvent id="60" target="650" />
+    </events>
+    <hmiStates>
+      <hmiState id="650" text="App Installer">
+        <components>
+          <label id="672" model="612" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="673" model="613" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="674" model="614" text=" "><properties><property id="2" value="false"/></properties></label>
+          <button id="681" action="602" text="Approve" />
+          <button id="682" action="603" text="Deny" />
+          <button id="683" action="601" text="Pair new device" />
+          <button id="686" action="606" text="Status" />
+          <button id="685" action="605" text="How to" />
+          <button id="684" action="604" text="Forget all devices" />
+          <label id="678" model="618" text="App Installer"><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="670" parentId="650" text="Status">
+        <components>
+          <label id="671" model="611" text="Starting..."><properties><property id="2" value="false"/></properties></label>
+          <label id="675" model="615" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="676" model="616" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="677" model="617" text=" "><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="660" parentId="650" text="How to">
+        <components>
+          <label id="691" text="1. Device on car Wi-Fi" />
+          <label id="692" text="2. Pair here and on the device" />
+          <label id="694" text="3. Same code? Approve" />
+          <label id="695" text="4. Install from the device," />
+          <label id="696" text="   Approve here" />
+          <label id="697" text="5. Restart iDrive" />
+        </components>
+      </hmiState>
+    </hmiStates>
+  </pluginApp>
+</pluginApps>

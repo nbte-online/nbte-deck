@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""test_deck.py - end-to-end App Installer test on the host: the real daemon (build/deck-host) in temp dirs, the real
+client (installer/deck_client.py), the iDrive screen emulated by reading screen.txt and writing the cmd file.
+
+    python3 tests/test_deck.py -v          (after ./build.sh)
+"""
+import contextlib
+import hashlib
+import io
+import os
+import random
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DECK = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(DECK, "vendor"))   # vendor/deck_client.py -> installer/deck_client.py
+import deck_client as dc  # noqa: E402
+
+DAEMON = os.path.join(DECK, "build", "deck-host")
+
+
+class Screen:
+    """the HMI side: reads screen.txt, writes cmd (as deck_app.cpp does)"""
+
+    def __init__(self, state):
+        self.state = state
+
+    def text(self):
+        try:
+            with open(os.path.join(self.state, "screen.txt")) as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def pending_id(self, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end:
+            first = self.text().split("\n", 1)[0]
+            if first.startswith("id=") and first != "id=0":
+                return int(first[3:])
+            time.sleep(0.05)
+        raise AssertionError("no pending request on the screen: %r" % self.text())
+
+    def cmd(self, line):
+        p = os.path.join(self.state, "cmd")
+        end = time.time() + 5
+        while os.path.exists(p) and time.time() < end:   # previous command not taken yet
+            time.sleep(0.05)
+        with open(p, "w") as f:
+            f.write(line + "\n")
+
+    def decide_later(self, approve=True, check=None):
+        """approve/deny the next pending request from a thread; check(screen_text) runs first"""
+        result = {}
+
+        def run():
+            try:
+                rid = self.pending_id()
+                result["text"] = self.text()
+                if check:
+                    check(result["text"])
+                self.cmd(("approve %d" if approve else "deny %d") % rid)
+            except BaseException as e:  # noqa: BLE001 - reported by the test
+                result["error"] = e
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t, result
+
+
+class FakeRelay:
+    """Python twin of esp32/deck_relay: a pty plays the USB serial line, frames go to the daemon over UDP"""
+
+    def __init__(self, port):
+        import pty
+        import tty
+        self.master, slave = pty.openpty()
+        tty.setraw(slave)
+        self.path = os.ttyname(slave)
+        self._slave = slave
+        self.hu = ("127.0.0.1", port)
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.bind(("127.0.0.1", 0))
+        self.udp.settimeout(0.05)
+        self.stop = False
+        self.counts = {"tx": 0, "rx": 0}
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def send(self, kind, data):
+        os.write(self.master, dc.slip_encode(kind, data))
+
+    def run(self):
+        import select
+        dec = dc.SlipDecoder()
+        while not self.stop:
+            r, _, _ = select.select([self.master], [], [], 0.02)
+            if r:
+                for f in dec.feed(os.read(self.master, 4096)):
+                    if f[:1] == b"D" and f[1:5] == b"NDK1":
+                        self.udp.sendto(f[1:], self.hu)
+                        self.counts["tx"] += 1
+                    elif f[:1] == b"C":
+                        self.send(b"R", b"ok relay fake wifi=up hu=%s:%d tx=%d" % (
+                            self.hu[0].encode(), self.hu[1], self.counts["tx"]))
+            try:
+                data, addr = self.udp.recvfrom(4096)
+                if addr == self.hu:
+                    self.counts["rx"] += 1
+                    self.send(b"D", data)
+            except socket.timeout:
+                pass
+
+    def close(self):
+        self.stop = True
+        self.t.join(2)
+        self.udp.close()
+        os.close(self.master)
+        os.close(self._slave)
+
+
+def free_udp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class DeckTest(unittest.TestCase):
+    def setUp(self):
+        if not os.path.exists(DAEMON):
+            self.skipTest("build first: ./build.sh")
+        self.tmp = tempfile.mkdtemp(prefix="decktest.")
+        self.state, self.data, self.plugins = (os.path.join(self.tmp, n) for n in ("state", "data", "plugins"))
+        os.makedirs(self.plugins)
+        self.port = free_udp_port()
+        self.hero_ro = os.path.join(self.tmp, "ro")
+        os.environ["DECK_HERO_ROOT"] = self.hero_ro
+        self.log = open(os.path.join(self.tmp, "daemon.stderr"), "w")
+        self.proc = subprocess.Popen([DAEMON, "serve", "--state", self.state, "--data", self.data,
+                                      "--plugins", self.plugins, "--port", str(self.port)],
+                                     stdout=self.log, stderr=self.log)
+        self.screen = Screen(self.state)
+        end = time.time() + 5
+        while not self.screen.text() and time.time() < end:
+            time.sleep(0.05)
+        dc.CONFIG = os.path.join(self.tmp, "client", "devices.json")
+
+    def tearDown(self):
+        self.proc.terminate()
+        self.proc.wait(5)
+        self.log.close()
+        if getattr(self, "_outcome", None) and not self._ok():
+            print("\n--- deck.log ---\n" + open(os.path.join(self.state, "deck.log")).read()[-3000:])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _ok(self):
+        res = self._outcome.result
+        return not any(t is self for t, _ in getattr(res, "errors", []) + getattr(res, "failures", []))
+
+    # ---- helpers ----
+    def client(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = dc.main(["--host", "127.0.0.1", "--port", str(self.port)] + list(args))
+        return rc, out.getvalue()
+
+    def pair(self):
+        self.screen.cmd("pair")
+        time.sleep(0.4)
+        codes = {}
+
+        def check(text):
+            codes["screen"] = text
+
+        t, res = self.screen.decide_later(True, check)
+        rc, out = self.client("pair", "--name", "test-mac")
+        t.join(5)
+        self.assertEqual(rc, 0, out)
+        code = out.split("Code:")[1].split("\n")[0].strip()
+        self.assertIn("CODE  %s" % code, codes["screen"], "screen and client must show the same code")
+        return out
+
+    def make_app(self, name, version, extra=b""):
+        d = os.path.join(self.tmp, "src", version, name)          # folder name = app name, as in packages/
+        os.makedirs(os.path.join(d, "res"), exist_ok=True)
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(b"\x7fELF fake plugin " + version.encode() + extra)
+        os.chmod(os.path.join(d, name), 0o755)
+        with open(os.path.join(d, "res", name + ".xml"), "w") as f:
+            f.write("<app version='%s'/>" % version)
+        with open(os.path.join(d, "version.txt"), "w") as f:
+            f.write(version + "\n")
+        return d
+
+    def installed_version(self, name):
+        p = os.path.join(self.plugins, name, "version.txt")
+        return open(p).read().strip() if os.path.exists(p) else None
+
+    def install(self, app_dir, approve=True):
+        t, res = self.screen.decide_later(approve)
+        rc, out = self.client("install", app_dir)
+        t.join(5)
+        self.assertNotIn("error", res)
+        return rc, out
+
+    def raw_session(self):
+        cid, key = dc.device_for("127.0.0.1", self.port)
+        link = dc.Link(dc.Udp("127.0.0.1", self.port), cid)
+        link.hello(key)
+        return link
+
+    # ---- tests ----
+    def test_pair_refused_outside_window(self):
+        rc, out = self.client("pair", "--name", "intruder")
+        self.assertEqual(rc, 1)
+        self.assertIn("not allowed", out)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "clients.txt")))
+
+    def test_pair_denied(self):
+        self.screen.cmd("pair")
+        time.sleep(0.4)
+        t, res = self.screen.decide_later(False)
+        rc, out = self.client("pair", "--name", "x")
+        t.join(5)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("denied", out)
+        rc, out = self.client("info")
+        self.assertIn("not paired", out)
+
+    def test_unpaired_client_cannot_do_anything(self):
+        self.pair()
+        link = dc.Link(dc.Udp("127.0.0.1", self.port), os.urandom(8))
+        st, body = link.request(dc.HELLO)
+        self.assertEqual(st, dc.UNKNOWN_CLIENT)
+        st, body = link.request(dc.INFO, b"", os.urandom(32), os.urandom(16))
+        self.assertEqual(st, dc.UNKNOWN_CLIENT)
+
+    def test_bad_mac_and_replay(self):
+        self.pair()
+        link = self.raw_session()
+        st, _ = link.request(dc.INFO, b"", os.urandom(32), link.nonce)          # wrong key
+        self.assertEqual(st, dc.BAD_MAC)
+        st, _ = link.call(dc.INFO)
+        self.assertEqual(st, dc.OK)
+        st, _ = link.request(dc.INFO, b"", link.key, link.nonce, seq=link.seq - 1 if link.seq > 1 else 0)
+        self.assertEqual(st, dc.REPLAY)
+        old_nonce = link.nonce
+        link.hello(link.key)                                                       # new session: old nonce dead
+        st, _ = link.request(dc.INFO, b"", link.key, old_nonce, seq=100)
+        self.assertEqual(st, dc.BAD_MAC)
+
+    def test_install_update_rollback_remove(self):
+        self.pair()
+        v1 = self.make_app("TestApp", "1.0")
+        rc, out = self.install(v1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Installed TestApp 1.0", out)
+        self.assertEqual(self.installed_version("TestApp"), "1.0")
+        exe = os.path.join(self.plugins, "TestApp", "TestApp")
+        self.assertTrue(os.access(exe, os.X_OK), "executable bit kept")
+        self.assertEqual(open(exe, "rb").read(), open(os.path.join(v1, "TestApp"), "rb").read())
+        self.assertEqual(open(os.path.join(self.plugins, "TestApp", "res", "TestApp.xml")).read(),
+                         "<app version='1.0'/>")
+        self.assertFalse(os.path.exists(os.path.join(self.data, "incoming.pkg")))
+
+        rc, out = self.install(self.make_app("TestApp", "2.0", os.urandom(5000)))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed_version("TestApp"), "2.0")
+        rc, out = self.client("info")
+        self.assertIn("app TestApp 2.0 backups=1", out)
+
+        t, _ = self.screen.decide_later(True)
+        rc, out = self.client("rollback", "TestApp")
+        t.join(5)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed_version("TestApp"), "1.0")
+        self.assertTrue(os.access(exe, os.X_OK))
+
+        t, _ = self.screen.decide_later(True)
+        rc, out = self.client("remove", "TestApp")
+        t.join(5)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(self.plugins, "TestApp")))
+        rc, out = self.client("info")
+        self.assertNotIn("app TestApp", out)
+        backups = os.listdir(os.path.join(self.data, "backup"))
+        self.assertTrue(backups and all(b.startswith("TestApp.") for b in backups), backups)
+        self.assertIn("gone TestApp backups=%d" % len(backups), out)   # removed, but Roll back can bring it back
+
+        t, _ = self.screen.decide_later(True)
+        rc, out = self.client("rollback", "TestApp")
+        t.join(5)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed_version("TestApp"), "1.0")     # the version that was removed comes back
+        self.assertTrue(os.access(exe, os.X_OK))
+        rc, out = self.client("info")
+        self.assertIn("app TestApp 1.0", out)
+        self.assertNotIn("gone TestApp", out)
+
+    def test_denied_install_changes_nothing(self):
+        self.pair()
+        self.install(self.make_app("TestApp", "1.0"))
+        before = self.installed_version("TestApp")
+        rc, out = self.install(self.make_app("TestApp", "9.9"), approve=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("denied", out)
+        self.assertEqual(self.installed_version("TestApp"), before)
+
+    def test_backups_pruned_to_three(self):
+        self.pair()
+        for v in ("1", "2", "3", "4", "5", "6"):
+            rc, out = self.install(self.make_app("TestApp", v))
+            self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed_version("TestApp"), "6")
+        backups = sorted(os.listdir(os.path.join(self.data, "backup")))
+        self.assertEqual(len(backups), 3, backups)
+        kept = sorted(open(os.path.join(self.data, "backup", b, "version.txt")).read().strip() for b in backups)
+        self.assertEqual(kept, ["3", "4", "5"])
+
+    def _send_raw_package(self, blob, name):
+        link = self.raw_session()
+        st, body = link.call(dc.BEGIN, struct.pack("<I", len(blob)) + hashlib.sha256(blob).digest() + name.encode())
+        self.assertEqual(st, dc.OK, body)
+        for off in range(0, len(blob), dc.CHUNK):
+            st, body = link.call(dc.DATA, struct.pack("<I", off) + blob[off:off + dc.CHUNK])
+            self.assertEqual(st, dc.OK, body)
+        return link.call(dc.COMMIT)
+
+    def _entry(self, path, data, mode=0, sha=None):
+        pb = path.encode()
+        return struct.pack("<HHI", len(pb), mode, len(data)) + (sha or hashlib.sha256(data).digest()) + pb + data
+
+    def _pkg(self, name, entries):
+        return (b"NDKPKG1\n" + name.encode().ljust(32, b"\0") + b"1".ljust(16, b"\0")
+                + struct.pack("<I", len(entries)) + b"".join(entries))
+
+    def test_hostile_packages_refused(self):
+        self.pair()
+        cases = {
+            "../escape": self._pkg("Evil", [self._entry("../escape", b"x")]),
+            "absolute": self._pkg("Evil", [self._entry("/etc/passwd", b"x")]),
+            "hidden": self._pkg("Evil", [self._entry("a/.hidden", b"x")]),
+            "dotdot inside": self._pkg("Evil", [self._entry("a/../../b", b"x")]),
+            "bad sha": self._pkg("Evil", [self._entry("ok", b"x", sha=bytes(32))]),
+            "duplicate": self._pkg("Evil", [self._entry("ok", b"x"), self._entry("ok", b"y")]),
+            "trailing": self._pkg("Evil", [self._entry("ok", b"x")]) + b"junk",
+            "name with slash": self._pkg("Ev/il", [self._entry("ok", b"x")]),
+        }
+        for what, blob in cases.items():
+            with self.subTest(what):
+                st, body = self._send_raw_package(blob, "Evil")
+                self.assertEqual(st, dc.BAD_PACKAGE, (what, body))
+        self.assertEqual(os.listdir(self.plugins), [])
+        # nothing was ever put on the screen:
+        self.assertTrue(self.screen.text().startswith("id=0\n"))
+
+    def test_sha_mismatch_in_transfer(self):
+        self.pair()
+        link = self.raw_session()
+        _, _, blob, _ = dc.pack(self.make_app("TestApp", "1.0"))
+        st, _ = link.call(dc.BEGIN, struct.pack("<I", len(blob)) + bytes(32) + b"TestApp")
+        self.assertEqual(st, dc.OK)
+        for off in range(0, len(blob), dc.CHUNK):
+            link.call(dc.DATA, struct.pack("<I", off) + blob[off:off + dc.CHUNK])
+        st, body = link.call(dc.COMMIT)
+        self.assertEqual(st, dc.BAD_PACKAGE, body)
+        self.assertEqual(os.listdir(self.plugins), [])
+
+    def test_lossy_network(self):
+        """drop 30% of datagrams both ways: retransmits + cached answers still give a correct install"""
+        self.pair()
+        real = dc.Udp.exchange
+        rnd = random.Random(7)
+
+        def lossy(self_, pkt, match, tries):
+            for _ in range(tries * 3):
+                if rnd.random() > 0.3:
+                    self_.s.sendto(pkt, self_.addr)
+                try:
+                    data, _ = self_.s.recvfrom(4096)
+                    while not match(data):
+                        data, _ = self_.s.recvfrom(4096)
+                    if rnd.random() > 0.3:
+                        return data
+                except socket.timeout:
+                    pass
+            raise dc.DeckError("lossy: gave up")
+
+        dc.Udp.exchange = lossy
+        real_init = dc.Udp.__init__
+        dc.Udp.__init__ = lambda self_, h, p, timeout=0.1: real_init(self_, h, p, timeout)
+        try:
+            app = self.make_app("TestApp", "1.0", os.urandom(20000))
+            rc, out = self.install(app)
+        finally:
+            dc.Udp.exchange = real
+            dc.Udp.__init__ = real_init
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(open(os.path.join(self.plugins, "TestApp", "TestApp"), "rb").read(),
+                         open(os.path.join(app, "TestApp"), "rb").read())
+
+    def test_heroes_list_and_read(self):
+        pics = {}
+        for brand, theme, ch, name in (("bmw", "id6l", "F36", "id6hero_f36.png"), ("bmw", "id6d", "f36", "x.png"),
+                                       ("bmwm", "id6l", "G30", "id6_main_g30_hero.png")):
+            d = os.path.join(self.hero_ro, brand, theme, "assetDB", "Domains", "Main", "Heroes", "hero_myvehicle_" + ch)
+            os.makedirs(d)
+            data = b"\x89PNG\r\n\x1a\n" + os.urandom(3000 if ch == "G30" else 100)
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+            with open(os.path.join(d, "widget.pbw"), "wb") as f:
+                f.write(b"not a png")
+            pics[(brand, theme, ch.upper())] = data
+        self.pair()
+        link = self.raw_session()
+        rows = dc.heroes(link)
+        self.assertEqual(sorted((r["brand"], r["theme"], r["chassis"]) for r in rows), sorted(pics))
+        for r in rows:
+            data = pics[(r["brand"], r["theme"], r["chassis"])]
+            self.assertEqual(r["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(r["size"], len(data))
+            self.assertEqual(dc.hero_read(link, r["brand"], r["theme"], r["chassis"]), data)
+        st, body = link.call(dc.HERO_READ, struct.pack("<I", 0) + b"bmw/id6l/../etc")
+        self.assertEqual(st, dc.BAD_NAME, body)
+        st, body = link.call(dc.HERO_READ, struct.pack("<I", 0) + b"bmw/id6l/E90")
+        self.assertEqual(st, dc.FAILED, body)
+        unpaired = dc.Link(dc.Udp("127.0.0.1", self.port), b"\x01" * 8)
+        st, _ = unpaired.request(dc.HEROES, struct.pack("<I", 0), b"\x00" * 32, b"\x00" * 16)
+        self.assertEqual(st, dc.UNKNOWN_CLIENT)
+
+    def test_unpair_and_forget(self):
+        self.pair()
+        rc, out = self.client("unpair")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.client("info")
+        self.assertIn("not paired", out)
+        self.pair()
+        self.screen.cmd("forget")
+        time.sleep(0.5)
+        link = dc.Link(dc.Udp("127.0.0.1", self.port), dc.device_for("127.0.0.1", self.port)[0])
+        st, _ = link.request(dc.HELLO)
+        self.assertEqual(st, dc.UNKNOWN_CLIENT)
+
+    def test_slip_roundtrip(self):
+        dec = dc.SlipDecoder()
+        data = bytes(range(256)) * 3 + b"\xc0\xdb\xc0"
+        frames = dec.feed(b"boot noise" + dc.slip_encode(b"D", data)[:100])
+        frames += dec.feed(dc.slip_encode(b"D", data)[100:] + dc.slip_encode(b"C", b"status"))
+        self.assertEqual(frames[-2:], [b"D" + data, b"Cstatus"])
+
+    def test_install_through_serial_relay(self):
+        """paired over Wi-Fi, then status + install + info through the USB relay with the same key"""
+        self.pair()
+        relay = FakeRelay(self.port)
+        try:
+            rc, out = self.client("--serial", relay.path, "relay-status")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("wifi=up", out)
+            app = self.make_app("TestApp", "2.0", os.urandom(30000))
+            t, res = self.screen.decide_later(True)
+            rc, out = self.client("--serial", relay.path, "install", app)
+            t.join(5)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(self.installed_version("TestApp"), "2.0")
+            self.assertEqual(open(os.path.join(self.plugins, "TestApp", "TestApp"), "rb").read(),
+                             open(os.path.join(app, "TestApp"), "rb").read())
+            self.assertGreater(relay.counts["tx"], 30)
+            rc, out = self.client("--serial", relay.path, "info")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("TestApp", out)
+        finally:
+            relay.close()
+
+    def test_pairing_survives_restart(self):
+        self.pair()
+        self.proc.terminate()
+        self.proc.wait(5)
+        self.proc = subprocess.Popen([DAEMON, "serve", "--state", self.state, "--data", self.data,
+                                      "--plugins", self.plugins, "--port", str(self.port)],
+                                     stdout=self.log, stderr=self.log)
+        time.sleep(0.5)
+        rc, out = self.client("info")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"deck \d+\.\d+\.\d+")
+
+
+if __name__ == "__main__":
+    unittest.main()
