@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.3.1",
+  "sha256": "96fbdb4427668970a74af793a0870f529989a3de90b81d3cb8888574215931da",
+  "bytes": 303722,
+  "files": 7,
+  "released": "2026-12-09",
+  "notes": [
+    "Listed in My Vehicle > Apps (apps_list in nbtapp.ini)"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

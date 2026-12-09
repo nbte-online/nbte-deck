@@ -28,7 +28,7 @@
 #include "ndk_proto.h"
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
 
-#define DECK_VERSION "1.3.0"
+#define DECK_VERSION "1.3.1"
 #define MAX_UDP 4
 #define MAX_CLIENTS 16
 #define MAX_FILES 128
