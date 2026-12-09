@@ -4,7 +4,7 @@ HMI plug-in apps over the car Wi-Fi. Protocol: apps/deck/src/ndk_proto.h. Python
 
     deck_client.py pair     [--host IP] [--name "Anton's Mac"]   open "Pair new device" on the iDrive screen first
     deck_client.py info     [--host IP]                         installed apps, versions, backups
-    deck_client.py install  APP_DIR_OR_PKG [--host IP]           e.g. ../../packages/RCDash
+    deck_client.py install  APP_DIR_OR_PKG [--host IP]           e.g. ../packages/RCDash
     deck_client.py remove   APP [--host IP]
     deck_client.py rollback APP [--host IP]
     deck_client.py unpair   [--host IP]
