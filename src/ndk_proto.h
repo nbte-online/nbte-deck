@@ -21,6 +21,10 @@
  * Installing: BEGIN size u32 | sha256[32] | name  ->  DATA offset u32 | bytes (<= 1024)  ->  COMMIT
  *   -> request id; nothing is installed until the user presses Approve on the iDrive screen. STATUS id polls it.
  *   REMOVE name / ROLLBACK name: also confirmed on the screen. Package format: see deck.c (pkg_*), packer in the client.
+ * RESTART (Deck >= 1.4.0) -> request id; after Approve on the screen STATUS says OK and ~3 s later the head unit
+ *   restarts (restart_cmd in deck.conf, default "OnOffDSICommander appreset"). INFO then lists "can restart".
+ * NBTFoundry packages (Deck >= 1.4.0, INFO "can nbtf"): BEGIN/DATA/COMMIT of an NDKNBT1 package (see deck.c),
+ *   installed by NBT Manager's own launcher after Approve; INFO lists "nbtf manager" and "nbtf app ID VERSION".
  * Hero pictures (read-only, Deck >= 1.3.0; the website shows the car's current "My Vehicle" picture to its owner):
  *   HEROES offset u32           -> total u32 | text from offset (<= 1024 bytes); the text has one line per hero:
  *                                  "brand theme CHASSIS sha256hex size"; offset 0 scans the HMI tree again
@@ -34,12 +38,14 @@
 #define NDK_MAC 16
 #define NDK_MAX_PAYLOAD 1100
 #define NDK_DATA_CHUNK 1024
-#define NDK_MAX_PKG (16u * 1024u * 1024u)
+#define NDK_MAX_PKG (32u * 1024u * 1024u)
 
 enum {
     NDK_PAIR_REQ = 0x01, NDK_PAIR_POLL = 0x02, NDK_HELLO = 0x03,
     NDK_INFO = 0x10, NDK_BEGIN = 0x11, NDK_DATA = 0x12, NDK_COMMIT = 0x13, NDK_STATUS = 0x14,
     NDK_REMOVE = 0x15, NDK_ROLLBACK = 0x16, NDK_UNPAIR = 0x17, NDK_HEROES = 0x18, NDK_HERO_READ = 0x19,
+    NDK_LOGS = 0x1A, NDK_LOG_READ = 0x1B,  /* Diag logs (Deck >= 1.4.0, only while the Diag app is installed) */
+    NDK_RESTART = 0x1C,                    /* Deck >= 1.4.0: ask on the screen, then restart the head unit */
     NDK_RESPONSE = 0x80
 };
 

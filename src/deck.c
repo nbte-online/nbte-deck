@@ -19,6 +19,13 @@
  * Hero pictures (HEROES / HERO_READ, read-only): <ro>/<brand>/<theme>/assetDB/Domains/Main/Heroes/hero_myvehicle_<C>/
  * <name>.png, the same tree HeroSwap writes; <ro> = DECK_HERO_ROOT (tests) or the first of HERO_ROOTS that has heroes.
  *
+ * Diag logs (LOGS / LOG_READ, read-only, Deck >= 1.4.0): only while <plugins>/Diag/nbtapp.ini exists (installing the
+ * Diag app is the owner's consent; the website shows it to admins only). LOGS lists, one "size path" line each, the
+ * regular files directly in <state>/../diag and in the root=DIR lines of Diag/diag.conf (only under /dev/shmem/,
+ * /var/opt/ or the plugins dir, no ".."): names ending in .log .txt .conf .json, never cloud.txt / clients.txt or a
+ * name with key, pass, secret or token. LOGS with offset 0 also starts Diag/diag.sh <state>/../diag (at most every
+ * 20 s; read-only commands: processes, network, mounts, coding summary). LOG_READ serves only a path LOGS lists.
+ *
  * Package (written by deck_client.py pack): "NDKPKG1\n" | name[32] | version[16] | count u32 |
  *   count x (path_len u16 | mode u16 (1 = executable) | size u32 | sha256[32] | path | data), little-endian.
  *   Paths are relative to the app folder: letters, digits, . _ - and /, no "..", no hidden components.
@@ -26,9 +33,17 @@
 #include "ndk_net.h"
 #include "ndk_crypto.h"
 #include "ndk_proto.h"
+#ifndef QNX_TARGET
+#include <sys/wait.h>
+#endif
+#ifdef QNX_TARGET
+#define QM_WNOHANG_OR_HOST QM_WNOHANG
+#else
+#define QM_WNOHANG_OR_HOST WNOHANG
+#endif
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
 
-#define DECK_VERSION "1.3.1"
+#define DECK_VERSION "1.4.2"
 #define MAX_UDP 4
 #define MAX_CLIENTS 16
 #define MAX_FILES 128
@@ -50,7 +65,7 @@ typedef struct {
     int last_resp_len;
 } Session;
 
-enum { REQ_NONE, REQ_PAIR, REQ_INSTALL, REQ_REMOVE, REQ_ROLLBACK };
+enum { REQ_NONE, REQ_PAIR, REQ_INSTALL, REQ_REMOVE, REQ_ROLLBACK, REQ_RESTART, REQ_NBTF };
 enum { ST_PENDING, ST_DONE, ST_DENIED, ST_FAILED };
 typedef struct {
     unsigned id;
@@ -99,6 +114,17 @@ static long g_last_activity;
 static char g_last_result[160] = "";
 static char g_last_screen[1024];
 static unsigned long g_bad_mac;
+static char g_restart_cmd[200] = "OnOffDSICommander appreset";   /* the whole head unit (iDrive cannot restart alone) */
+static long g_restart_at;                          /* when the approved restart runs (after STATUS could say OK) */
+static char g_nbtf_root[160] = "/var/opt/nbt-manager";   /* NBT Manager's root (NBTFoundry), for NDKNBT1 packages */
+#ifdef QNX_TARGET
+static int g_mount_sda0 = 1;                       /* NBT Manager's setup writes to /fs/sda0: remount rw, then ro */
+#else
+static int g_mount_sda0 = 0;
+#endif
+static int nbtf_install(char *msg, size_t msgn);
+static void restart_now(void);
+static size_t nbtf_info(char *out, size_t cap);
 
 /* ---- small helpers ------------------------------------------------------------------------------------------ */
 static void pathf(char *dst, size_t n, const char *dir, const char *name) { snprintf(dst, n, "%s/%s", dir, name); }
@@ -775,12 +801,18 @@ static void request_decide(unsigned id, int approve) {
         snprintf(c->name, sizeof c->name, "%s", g_pair.name);
         if (clients_save() != 0) { rc = -1; snprintf(g_req.msg, sizeof g_req.msg, "cannot save paired devices"); break; }
         g_pair_until = 0;
+        g_cl.link[0] = 0;                              /* the website code is used up: off the screen at once */
         snprintf(g_req.msg, sizeof g_req.msg, "Paired %s", g_pair.name);
         break;
     }
     case REQ_INSTALL: rc = do_install(g_req.msg, sizeof g_req.msg); g_xfer.active = 0; break;
     case REQ_REMOVE: rc = do_remove(g_req.msg, sizeof g_req.msg); break;
     case REQ_ROLLBACK: rc = do_rollback(g_req.msg, sizeof g_req.msg); break;
+    case REQ_NBTF: rc = nbtf_install(g_req.msg, sizeof g_req.msg); g_xfer.active = 0; break;
+    case REQ_RESTART:
+        g_restart_at = (long)time(0) + 3;          /* the client's next STATUS still gets this answer */
+        snprintf(g_req.msg, sizeof g_req.msg, "Restarting the head unit");
+        break;
     }
     g_req.state = rc == 0 ? ST_DONE : ST_FAILED;
     set_result("%s%s", rc == 0 ? "" : "FAILED: ", g_req.msg);
@@ -900,22 +932,30 @@ static void handle_pair_poll(const Pkt *p, const uint8_t *raw, unsigned n) {
 static void info_text(char *out, size_t cap) {
     size_t n = (size_t)snprintf(out, cap, "deck %s\n", DECK_VERSION);
     if (cloud_online()) n += (size_t)snprintf(out + n, cap - n, "feature internet\n");   /* nbtapp.ini requires= */
-    DIR *d = opendir(g_plugins);
-    if (!d) return;
+    n += (size_t)snprintf(out + n, cap - n, "can restart\ncan nbtf\n");   /* RESTART op, NDKNBT1 packages */
+    n += nbtf_info(out + n, cap - n);
+    /* The reply is one packet (NDK_MAX_PAYLOAD) and the folder may hold many stock plugins besides ours: apps with
+     * an nbtapp.ini (ours, what the website's requires= checks) go first, the rest after them while there is room */
     void *ent;
-    while ((ent = readdir(d)) && n + 80 < cap) {
-        const char *name = qm_dirent_name(ent);
-        if (name[0] == '.' || !valid_app_name(name)) continue;
-        char p[256], ver[40] = "-";
-        snprintf(p, sizeof p, "%s/%s", g_plugins, name);
-        if (!is_dir(p)) continue;
-        snprintf(p, sizeof p, "%s/%s/version.txt", g_plugins, name);
-        if (read_small(p, ver, sizeof ver) > 0) { char *nl = strchr(ver, '\n'); if (nl) *nl = 0; trim(ver); }
-        int nb = 0;
-        backup_find(name, 1, &nb);
-        n += (size_t)snprintf(out + n, cap - n, "app %s %s backups=%d\n", name, ver[0] ? ver : "-", nb);
+    DIR *d;
+    for (int pass = 0; pass < 2; pass++) {
+        if (!(d = opendir(g_plugins))) return;
+        while ((ent = readdir(d)) && n + 80 < cap) {
+            const char *name = qm_dirent_name(ent);
+            if (name[0] == '.' || !valid_app_name(name)) continue;
+            char p[256], ver[40] = "-";
+            snprintf(p, sizeof p, "%s/%s", g_plugins, name);
+            if (!is_dir(p)) continue;
+            snprintf(p, sizeof p, "%s/%s/nbtapp.ini", g_plugins, name);
+            if ((access(p, F_OK) == 0) != (pass == 0)) continue;
+            snprintf(p, sizeof p, "%s/%s/version.txt", g_plugins, name);
+            if (read_small(p, ver, sizeof ver) > 0) { char *nl = strchr(ver, '\n'); if (nl) *nl = 0; trim(ver); }
+            int nb = 0;
+            backup_find(name, 1, &nb);
+            n += (size_t)snprintf(out + n, cap - n, "app %s %s backups=%d\n", name, ver[0] ? ver : "-", nb);
+        }
+        closedir(d);
     }
-    closedir(d);
     /* removed apps that still have backups: "gone NAME backups=N" (ROLLBACK brings the newest back) */
     char bdir[200];
     snprintf(bdir, sizeof bdir, "%s/backup", g_data);
@@ -1035,17 +1075,17 @@ static const char *hero_root(void) {
 static void heroes_scan(void) { heroes_scan_root(hero_root()); }
 
 /* reply total u32 | data[off..off+1024) of a buffer or a file */
-static void respond_slice(const Pkt *p, const uint8_t *buf, const char *path, uint32_t off, const uint8_t *k,
-                          const uint8_t *nn, Session *s) {
+static void respond_slice(const Pkt *p, const uint8_t *buf, uint32_t blen, const char *path, uint32_t off,
+                          const uint8_t *k, const uint8_t *nn, Session *s) {
     uint8_t out[4 + NDK_DATA_CHUNK];
     uint32_t total = 0, n = 0;
     if (buf) {
-        total = g_heroes_len;
+        total = blen;
         if (off < total) n = total - off > NDK_DATA_CHUNK ? NDK_DATA_CHUNK : total - off;
         if (n) memcpy(out + 4, buf + off, n);
     } else {
         int fd = open(path, O_RDONLY);
-        if (fd < 0) { respond_text(p, NDK_FAILED, "cannot read the picture", k, nn, s); return; }
+        if (fd < 0) { respond_text(p, NDK_FAILED, "cannot read the file", k, nn, s); return; }
         off_t end = lseek(fd, 0, SEEK_END);
         total = end > 0 ? (uint32_t)end : 0;
         if (off < total) {
@@ -1056,6 +1096,376 @@ static void respond_slice(const Pkt *p, const uint8_t *buf, const char *path, ui
     }
     put32(out, total);
     respond(p, NDK_OK, out, 4 + n, k, nn, s);
+}
+
+/* ---- Diag logs ------------------------------------------------------------------------------------------------ */
+#define LOG_LIST_CAP 16384
+static char g_logs[LOG_LIST_CAP];
+static uint32_t g_logs_len;
+
+static int diag_installed(void) {
+    char path[200];
+    snprintf(path, sizeof path, "%s/Diag/nbtapp.ini", g_plugins);
+    return exists(path);
+}
+
+static int diag_root_ok(const char *r) {
+    size_t pl = strlen(g_plugins);
+    if (strstr(r, "..") || r[0] != '/') return 0;
+    return !strncmp(r, "/dev/shmem/", 11) || !strncmp(r, "/var/opt/", 9) || (!strncmp(r, g_plugins, pl) && r[pl] == '/');
+}
+
+static int diag_name_ok(const char *nm) {
+    static const char *ext[] = {".log", ".txt", ".conf", ".json", 0};
+    static const char *bad[] = {"key", "pass", "secret", "token", 0};
+    char low[256];
+    size_t n = strlen(nm), i;
+    if (!n || n >= sizeof low || nm[0] == '.') return 0;
+    for (i = 0; i <= n; i++) low[i] = (char)((nm[i] >= 'A' && nm[i] <= 'Z') ? nm[i] + 32 : nm[i]);
+    if (!strcmp(low, "cloud.txt") || !strcmp(low, "clients.txt")) return 0;
+    for (i = 0; bad[i]; i++) if (strstr(low, bad[i])) return 0;
+    for (i = 0; ext[i]; i++) {
+        size_t el = strlen(ext[i]);
+        if (n > el && !strcmp(low + n - el, ext[i])) return 1;
+    }
+    return 0;
+}
+
+static long file_size(const char *path) {          /* regular file size, -1 for a directory or an unreadable one */
+    if (is_dir(path)) return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    off_t end = lseek(fd, 0, SEEK_END);
+    close(fd);
+    return end < 0 ? -1 : (long)end;
+}
+
+static void diag_add_root(const char *root) {
+    DIR *d = opendir(root);
+    void *e;
+    if (!d) return;
+    while ((e = readdir(d)) && g_logs_len + 400 < LOG_LIST_CAP) {
+        char path[400];
+        const char *nm = qm_dirent_name(e);
+        if (!diag_name_ok(nm)) continue;
+        snprintf(path, sizeof path, "%s/%s", root, nm);
+        long size = file_size(path);
+        if (size < 0) continue;
+        int k = snprintf(g_logs + g_logs_len, LOG_LIST_CAP - g_logs_len, "%ld %s\n", size, path);
+        if (k > 0) g_logs_len += (uint32_t)k;
+    }
+    closedir(d);
+}
+
+static long g_snap_at;                             /* when diag.sh was last started (a fresh snapshot is not re-made) */
+
+static void diag_snapshot(const char *dir) {      /* /bin/sh Diag/diag.sh DIR, detached, output only into DIR */
+    char sh[220];
+    snprintf(sh, sizeof sh, "%s/Diag/diag.sh", g_plugins);
+    if (!exists(sh) || (g_snap_at && time(0) - g_snap_at < 20)) return;
+    g_snap_at = time(0);
+    mkdirs(dir);
+    char a0[] = "sh", *argv[] = {a0, sh, (char *)dir, 0};
+    char e0[] = "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin";
+    char e1[] = "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/opt/conn/lib";
+    char *envp[] = {e0, e1, 0};
+#ifdef QNX_TARGET
+    int nullfd = open("/dev/null", O_RDWR);
+    if (nullfd < 0) return;
+    int fdmap[3] = {nullfd, nullfd, nullfd};
+    struct qm_inheritance inh;
+    memset(&inh, 0, sizeof inh);
+    inh.flags = QM_SPAWN_SETGROUP | QM_SPAWN_SETSIGDEF | QM_SPAWN_SETSIGMASK;
+    inh.pgroup = QM_SPAWN_NEWPGROUP;
+    inh.sigdefault[0] = inh.sigdefault[1] = ~0ul;
+    while (waitpid(-1, 0, QM_WNOHANG) > 0) {}      /* reap the previous snapshot run */
+    int pid = spawn("/bin/sh", 3, fdmap, &inh, argv, envp);
+    close(nullfd);
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (fork() == 0) { setsid(); execve("/bin/sh", argv, envp); _exit(127); }
+        _exit(0);
+    }
+    if (pid > 0) waitpid(pid, 0, 0);
+#endif
+    logf_("diag: snapshot started (pid %d)", (int)pid);
+}
+
+static void diag_scan(int snapshot) {
+    char conf[220], text[4096], dir[200];
+    g_logs_len = 0;
+    g_logs[0] = 0;
+    snprintf(dir, sizeof dir, "%s", g_state);    /* the state dir's sibling: /dev/shmem/nbtdeck -> /dev/shmem/diag */
+    char *slash = strrchr(dir, '/');
+    snprintf(slash ? slash + 1 : dir, sizeof dir - (size_t)(slash ? slash + 1 - dir : 0), "diag");
+    if (snapshot) diag_snapshot(dir);
+    diag_add_root(dir);
+    snprintf(conf, sizeof conf, "%s/Diag/diag.conf", g_plugins);
+    if (read_small(conf, text, sizeof text) <= 0) return;
+    for (char *line = text, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '/')) line[--n] = 0;
+        if (strncmp(line, "root=", 5) || !diag_root_ok(line + 5) || !strcmp(line + 5, dir)) continue;
+        diag_add_root(line + 5);
+    }
+}
+
+static int diag_listed(const char *path) {         /* path is exactly one of the listed files */
+    size_t pl = strlen(path);
+    for (const char *l = g_logs; *l; ) {
+        const char *nl = strchr(l, '\n'), *sp = strchr(l, ' ');
+        if (!nl || !sp || sp > nl) break;
+        if ((size_t)(nl - sp - 1) == pl && !strncmp(sp + 1, path, pl)) return 1;
+        l = nl + 1;
+    }
+    return 0;
+}
+
+/* ---- NBTFoundry packages and restart (Deck >= 1.4.0) ----------------------------------------------------------
+ * NDKNBT1 (built by nbte.online from NBTFoundry's published, signed releases; open-licence packages only):
+ *   "NDKNBT1\n" | kind u8 (1 = NBT Manager release .nbtr, 2 = application .nbt) | id[32] | version[16] |
+ *   compat[32] | key_len u32 | payload_len u32 | key (PEM) | payload, little-endian, text fields NUL padded.
+ * Deck does not judge the signature: NBT Manager's own launcher verifies the payload against the key (and, for an
+ * application, its id and compat) and installs it with its own checks, journal and rollback. Kind 1 runs the
+ * launcher carried in the release itself (its first component; its size and SHA-256 are checked against the
+ * release manifest) with --bootstrap-manager, /fs/sda0 rw only for that run; kind 2 runs the installed launcher
+ * with --provision-app (a new application; updates go through NBT Manager on the car). */
+#define NBTF_HDR (8 + 1 + 32 + 16 + 32 + 4 + 4)
+typedef struct { int kind; char id[33], version[17], compat[33]; uint32_t key_len, len; } NbtPkg;
+static NbtPkg g_nbt;
+
+static int nbtf_word(const char *s, int dots) {   /* id / compat: letters, digits, - _ (and . for compat) */
+    if (!s[0]) return 0;
+    for (; *s; s++)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '-' || *s == '_' ||
+              (dots && *s == '.'))) return 0;
+    return 1;
+}
+
+static int nbt_parse(const char *path, NbtPkg *pk, char *err, size_t errn) {
+    uint8_t h[NBTF_HDR];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { snprintf(err, errn, "cannot read the package"); return -1; }
+    ssize_t r = read(fd, h, sizeof h);
+    off_t end = lseek(fd, 0, SEEK_END);
+    close(fd);
+    if (r != (ssize_t)sizeof h || memcmp(h, "NDKNBT1\n", 8)) { snprintf(err, errn, "not an NDKNBT1 package"); return -1; }
+    memset(pk, 0, sizeof *pk);
+    pk->kind = h[8];
+    copy_text(pk->id, sizeof pk->id, h + 9, 32);
+    copy_text(pk->version, sizeof pk->version, h + 41, 16);
+    copy_text(pk->compat, sizeof pk->compat, h + 57, 32);
+    pk->key_len = le32(h + 89);
+    pk->len = le32(h + 93);
+    if (pk->kind != 1 && pk->kind != 2) { snprintf(err, errn, "unknown package kind"); return -1; }
+    if (!nbtf_word(pk->id, 0) || !nbtf_word(pk->compat, 1) || !nbtf_word(pk->version, 1)) { snprintf(err, errn, "bad id, version or compat"); return -1; }
+    if (!pk->key_len || pk->key_len > 8192 || !pk->len || end < 0 || (uint32_t)end != NBTF_HDR + pk->key_len + pk->len) {
+        snprintf(err, errn, "bad sizes"); return -1;
+    }
+    return 0;
+}
+
+/* run argv[0] with stdin from in_path (or /dev/null), stdout+stderr into out_path; exit status, -1 not run/killed */
+static int run_prog(char *const argv[], const char *in_path, const char *out_path, int timeout_s) {
+    char e0[] = "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin";
+    char e1[] = "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/opt/conn/lib";
+    char *envp[] = {e0, e1, 0};
+    int in = open(in_path ? in_path : "/dev/null", O_RDONLY);
+    int out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (in < 0 || out < 0) { if (in >= 0) close(in); if (out >= 0) close(out); return -1; }
+#ifdef QNX_TARGET
+    int fdmap[3] = {in, out, out};
+    struct qm_inheritance inh;
+    memset(&inh, 0, sizeof inh);
+    inh.flags = QM_SPAWN_SETSIGDEF | QM_SPAWN_SETSIGMASK;
+    inh.sigdefault[0] = inh.sigdefault[1] = ~0ul;
+    pid_t pid = spawn(argv[0], 3, fdmap, &inh, argv, envp);
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(in, 0); dup2(out, 1); dup2(out, 2);
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+#endif
+    close(in);
+    close(out);
+    if (pid <= 0) return -1;
+    int status = 0;
+    for (long waited = 0;; waited += 100) {
+        pid_t w = waitpid(pid, &status, QM_WNOHANG_OR_HOST);
+        if (w == pid) break;
+        if (w < 0) return -1;
+        if (waited > (long)timeout_s * 1000) { kill(pid, 9); waitpid(pid, &status, 0); return -1; }
+        usleep(100000);
+    }
+    return (status & 0x7f) ? -1 : (status >> 8) & 0xff;   /* WIFEXITED / WEXITSTATUS on QNX and POSIX hosts */
+}
+
+static void last_line(const char *path, char *out, size_t n) {   /* the launcher's last output line, for the message */
+    char buf[2048];
+    int k = read_small(path, buf, sizeof buf);
+    out[0] = 0;
+    if (k <= 0) return;
+    while (k > 0 && (buf[k - 1] == '\n' || buf[k - 1] == '\r' || buf[k - 1] == ' ')) buf[--k] = 0;
+    char *l = strrchr(buf, '\n');
+    copy_text(out, n, (const uint8_t *)(l ? l + 1 : buf), strlen(l ? l + 1 : buf));
+}
+
+static int output_has(const char *path, const char *word) {
+    char buf[2048];
+    int k = read_small(path, buf, sizeof buf);
+    return k > 0 && strstr(buf, word) != 0;
+}
+
+static void sda0_mount(int rw) {
+    if (!g_mount_sda0) return;
+    char out[220], a0[] = "/bin/sh", a1[] = "-c";
+    char cmd[] = "mount -uw /fs/sda0 || mount -uw qnx6 /fs/sda0", cmd_ro[] = "mount -ur /fs/sda0 || mount -ur qnx6 /fs/sda0";
+    char *argv[] = {a0, a1, rw ? cmd : cmd_ro, 0};
+    snprintf(out, sizeof out, "%s/nbtf/mount.txt", g_data);
+    int rc = run_prog(argv, 0, out, 20);
+    logf_("nbtf: /fs/sda0 %s (rc %d)", rw ? "rw" : "ro", rc);
+}
+
+/* the launcher inside a release: the first component, after header, manifest and signature */
+static int nbtr_launcher(const char *pkg, uint32_t base, uint32_t len, const char *dst, char *err, size_t errn) {
+    uint8_t h[16];
+    int fd = open(pkg, O_RDONLY);
+    if (fd < 0 || lseek(fd, (off_t)base, SEEK_SET) != (off_t)base || read(fd, h, 16) != 16) {
+        if (fd >= 0) close(fd);
+        snprintf(err, errn, "cannot read the release"); return -1;
+    }
+    if (memcmp(h, "NBTRLS", 6) || h[6] < '1' || h[6] > '3' || h[7] != '\n') {
+        close(fd); snprintf(err, errn, "release format not supported (NBTRLS1-3)"); return -1;
+    }
+    uint32_t mlen = (uint32_t)h[8] << 24 | (uint32_t)h[9] << 16 | (uint32_t)h[10] << 8 | h[11];
+    uint32_t slen = (uint32_t)h[12] << 24 | (uint32_t)h[13] << 16 | (uint32_t)h[14] << 8 | h[15];
+    char man[4096];
+    if (mlen == 0 || mlen >= sizeof man || slen > 4096 || 16u + mlen + slen > len || read(fd, man, mlen) != (ssize_t)mlen) {
+        close(fd); snprintf(err, errn, "bad release header"); return -1;
+    }
+    close(fd);
+    man[mlen] = 0;
+    const char *sz = strstr(man, "\nlauncher_size="), *sh = strstr(man, "\nlauncher_sha256=");
+    uint8_t want[32];
+    if (!sz || !sh || unhex(sh + 17, want, 32) != 0) { snprintf(err, errn, "release manifest has no launcher"); return -1; }
+    uint32_t lsize = (uint32_t)strtol(sz + 15, 0, 10);
+    if (!lsize || 16u + mlen + slen + lsize > len) { snprintf(err, errn, "bad launcher size"); return -1; }
+    if (copy_verified(pkg, base + 16 + mlen + slen, lsize, dst, 1, want) != 0) {
+        snprintf(err, errn, "launcher does not match the release manifest"); return -1;
+    }
+    return 0;
+}
+
+static int nbtf_install(char *msg, size_t msgn) {
+    char pkg[200], dir[200], in[220], out[220], launcher[240], err[96], line[96], sha[65], ks[16], ps[16];
+    uint8_t digest[32];
+    pathf(pkg, sizeof pkg, g_data, "incoming.pkg");
+    if (nbt_parse(pkg, &g_nbt, err, sizeof err) != 0) { snprintf(msg, msgn, "package: %s", err); return -1; }
+    if (strcmp(g_nbt.id, g_req.app)) { snprintf(msg, msgn, "package changed"); return -1; }
+    uint32_t base = NBTF_HDR + g_nbt.key_len;
+    snprintf(dir, sizeof dir, "%s/nbtf", g_data);
+    rm_tree(dir);
+    if (mkdirs(g_data) != 0 || mkdir(dir, 0700) != 0) { snprintf(msg, msgn, "cannot create %s", dir); return -1; }
+    /* the launcher reads the key, then the package, from stdin: incoming.pkg after the NDKNBT1 header */
+    snprintf(in, sizeof in, "%s/stdin", dir);
+    snprintf(out, sizeof out, "%s/out.txt", dir);
+    {
+        int sfd = open(pkg, O_RDONLY), dfd = open(in, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int ok = sfd >= 0 && dfd >= 0 && lseek(sfd, NBTF_HDR, SEEK_SET) == NBTF_HDR;
+        uint8_t buf[8192];
+        ssize_t k;
+        while (ok && (k = read(sfd, buf, sizeof buf)) > 0) ok = write(dfd, buf, (size_t)k) == k;
+        if (sfd >= 0) close(sfd);
+        if (dfd >= 0) close(dfd);
+        if (!ok) { rm_tree(dir); snprintf(msg, msgn, "cannot stage the package"); return -1; }
+    }
+    /* SHA-256 of the payload alone, as the launcher's command line wants it */
+    {
+        char tmp[220];
+        snprintf(tmp, sizeof tmp, "%s/payload", dir);
+        int sfd = open(pkg, O_RDONLY), dfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int ok = sfd >= 0 && dfd >= 0 && lseek(sfd, (off_t)base, SEEK_SET) == (off_t)base;
+        uint8_t buf[8192];
+        ssize_t k;
+        while (ok && (k = read(sfd, buf, sizeof buf)) > 0) ok = write(dfd, buf, (size_t)k) == k;
+        if (sfd >= 0) close(sfd);
+        if (dfd >= 0) close(dfd);
+        uint32_t sz = 0;
+        if (!ok || file_sha(tmp, digest, &sz) != 0 || sz != g_nbt.len) { rm_tree(dir); snprintf(msg, msgn, "cannot hash the package"); return -1; }
+        unlink(tmp);
+    }
+    hex(digest, 32, sha);
+    snprintf(ks, sizeof ks, "%u", (unsigned)g_nbt.key_len);
+    snprintf(ps, sizeof ps, "%u", (unsigned)g_nbt.len);
+    int rc;
+    if (g_nbt.kind == 1) {
+        snprintf(launcher, sizeof launcher, "%s/launcher", dir);
+        if (nbtr_launcher(pkg, base, g_nbt.len, launcher, err, sizeof err) != 0) { rm_tree(dir); snprintf(msg, msgn, "%s", err); return -1; }
+        char a1[] = "--bootstrap-manager";
+        char *argv[] = {launcher, a1, ks, ps, g_nbt.compat, sha, 0};
+        sda0_mount(1);
+        rc = run_prog(argv, in, out, 300);
+        sda0_mount(0);
+    } else {
+        snprintf(launcher, sizeof launcher, "%s/manager/nbt-manager-launcher", g_nbtf_root);
+        if (!exists(launcher)) { rm_tree(dir); snprintf(msg, msgn, "install NBT Manager first"); return -1; }
+        char a1[] = "--provision-app";
+        char *argv[] = {launcher, a1, g_nbt.id, g_nbt.compat, ks, ps, sha, 0};
+        rc = run_prog(argv, in, out, 300);
+    }
+    const char *want = g_nbt.kind == 1 ? "INSTALLED" : "PROVISIONED";
+    int ok = rc == 0 && output_has(out, want);
+    last_line(out, line, sizeof line);
+    logf_("nbtf: %s %s %s: rc %d, %s", g_nbt.kind == 1 ? "bootstrap" : "provision", g_nbt.id, g_nbt.version, rc, line);
+    rm_tree(dir);
+    unlink(pkg);
+    if (!ok) { snprintf(msg, msgn, "%s not installed: %.80s", g_nbt.id, line[0] ? line : "launcher failed"); return -1; }
+    snprintf(msg, msgn, "Installed %s %s - restart the head unit", g_nbt.kind == 1 ? "NBT Manager" : g_nbt.id, g_nbt.version);
+    return 0;
+}
+
+/* INFO lines for NBT Manager: "nbtf manager" when its launcher is installed, "nbtf app ID VERSION" per app */
+static size_t nbtf_info(char *out, size_t cap) {
+    char p[300];
+    size_t n = 0;
+    snprintf(p, sizeof p, "%s/manager/nbt-manager-launcher", g_nbtf_root);
+    if (!exists(p)) return 0;
+    n += (size_t)snprintf(out + n, cap - n, "nbtf manager\n");
+    snprintf(p, sizeof p, "%s/apps", g_nbtf_root);
+    DIR *d = opendir(p);
+    if (!d) return n;
+    void *ent;
+    while ((ent = readdir(d)) && n + 80 < cap) {
+        const char *name = qm_dirent_name(ent);
+        char rec[400], buf[512], ver[24] = "-";
+        if (name[0] == '.' || !nbtf_word(name, 0) || strlen(name) > 32) continue;
+        snprintf(rec, sizeof rec, "%s/state/%s/installed", g_nbtf_root, name);
+        if (read_small(rec, buf, sizeof buf) <= 0) continue;
+        char *v = strstr(buf, "version=");
+        if (v) {
+            int i = 0;
+            for (v += 8; i < 23 && v[i] && v[i] != '\n' && v[i] != '\r' && v[i] != ' '; i++) ver[i] = v[i];
+            ver[i] = 0;
+        }
+        n += (size_t)snprintf(out + n, cap - n, "nbtf app %s %s\n", name, ver);
+    }
+    closedir(d);
+    return n;
+}
+
+static void restart_now(void) {                    /* detached /bin/sh -c restart_cmd; this process may end with it */
+    char a0[] = "/bin/sh", a1[] = "-c", out[220];
+    char *argv[] = {a0, a1, g_restart_cmd, 0};
+    set_result("Restarting the head unit");
+    write_screen();
+    snprintf(out, sizeof out, "%s/restart.txt", g_data);
+    int rc = run_prog(argv, 0, out, 30);
+    logf_("restart: '%s' rc %d", g_restart_cmd, rc);
 }
 
 static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
@@ -1137,6 +1547,27 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
             respond_text(p, NDK_BAD_PACKAGE, "size or sha256 mismatch - send again", k, nn, s);
             return;
         }
+        err[0] = 0;
+        if (nbt_parse(path, &g_nbt, err, sizeof err) == 0) {          /* an NBTFoundry package (NDKNBT1) */
+            if (strcmp(g_nbt.id, g_xfer.name)) {
+                g_xfer.active = 0;
+                respond_text(p, NDK_BAD_PACKAGE, "name differs from BEGIN", k, nn, s);
+                return;
+            }
+            char rec[300];
+            snprintf(rec, sizeof rec, "%s/state/%s/installed", g_nbtf_root, g_nbt.id);
+            unsigned id = request_new(REQ_NBTF, p->client, g_nbt.id);
+            snprintf(g_req.line1, sizeof g_req.line1, "Install %s (NBTFoundry)", g_nbt.kind == 1 ? "NBT Manager" : g_nbt.id);
+            snprintf(g_req.line2, sizeof g_req.line2, "v%.16s, %u KB%s", g_nbt.version, (unsigned)((size + 1023) / 1024),
+                     g_nbt.kind == 2 && exists(rec) ? ", already there" : "");
+            snprintf(g_req.line3, sizeof g_req.line3, "from %s", c->name);
+            logf_("request %u: %s %s", id, g_req.line1, g_req.line2);
+            uint8_t idb[4];
+            put32(idb, id);
+            respond(p, NDK_OK, idb, 4, k, nn, s);
+            return;
+        }
+        err[0] = 0;
         if (pkg_parse(path, &g_pkg, err, sizeof err) != 0 || strcmp(g_pkg.name, g_xfer.name)) {
             g_xfer.active = 0;
             respond_text(p, NDK_BAD_PACKAGE, err[0] ? err : "name differs from BEGIN", k, nn, s);
@@ -1186,11 +1617,23 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         respond(p, NDK_OK, idb, 4, k, nn, s);
         return;
     }
+    case NDK_RESTART: {
+        if (request_busy()) { respond_text(p, NDK_BUSY, "another request is waiting on the screen", k, nn, s); return; }
+        unsigned id = request_new(REQ_RESTART, p->client, 0);
+        snprintf(g_req.line1, sizeof g_req.line1, "Restart the head unit now?");
+        snprintf(g_req.line2, sizeof g_req.line2, "new apps appear after it");
+        snprintf(g_req.line3, sizeof g_req.line3, "from %s", c->name);
+        logf_("request %u: restart, from %s", id, c->name);
+        uint8_t idb[4];
+        put32(idb, id);
+        respond(p, NDK_OK, idb, 4, k, nn, s);
+        return;
+    }
     case NDK_HEROES: {
         if (p->len < 4) { respond_text(p, NDK_BAD_REQUEST, "short", k, nn, s); return; }
         uint32_t off = le32(p->payload);
         if (off == 0) heroes_scan();
-        respond_slice(p, (const uint8_t *)g_heroes, 0, off, k, nn, s);
+        respond_slice(p, (const uint8_t *)g_heroes, g_heroes_len, 0, off, k, nn, s);
         return;
     }
     case NDK_HERO_READ: {
@@ -1215,7 +1658,25 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
                 return;
             }
         }
-        respond_slice(p, 0, png, le32(p->payload), k, nn, s);
+        respond_slice(p, 0, 0, png, le32(p->payload), k, nn, s);
+        return;
+    }
+    case NDK_LOGS:
+    case NDK_LOG_READ: {
+        if (p->len < 4) { respond_text(p, NDK_BAD_REQUEST, "short", k, nn, s); return; }
+        if (!diag_installed()) { respond_text(p, NDK_NOT_ALLOWED, "Diag is not installed", k, nn, s); return; }
+        uint32_t off = le32(p->payload);
+        if (p->type == NDK_LOGS) {
+            if (off == 0) diag_scan(1);
+            respond_slice(p, (const uint8_t *)g_logs, g_logs_len, 0, off, k, nn, s);
+            return;
+        }
+        char path[400];
+        if (p->len < 6) { respond_text(p, NDK_BAD_REQUEST, "short", k, nn, s); return; }
+        copy_text(path, sizeof path, p->payload + 4, p->len - 4 > 398 ? 398 : p->len - 4);
+        if (off == 0) diag_scan(0);
+        if (!diag_listed(path)) { respond_text(p, NDK_BAD_NAME, "not a Diag log", k, nn, s); return; }
+        respond_slice(p, 0, 0, path, off, k, nn, s);
         return;
     }
     case NDK_UNPAIR: {
@@ -1626,6 +2087,9 @@ static void conf_load(const char *path) {
             else if (!strcmp(k, "cloud_host")) snprintf(g_cl.host, sizeof g_cl.host, "%s", v);
             else if (!strcmp(k, "cloud_port")) g_cl.port = (unsigned)strtol(v, 0, 10);
             else if (!strcmp(k, "cloud_dns") && v[0]) snprintf(g_cl.dns, sizeof g_cl.dns, "%s", v);
+            else if (!strcmp(k, "restart_cmd") && v[0]) snprintf(g_restart_cmd, sizeof g_restart_cmd, "%s", v);
+            else if (!strcmp(k, "nbtf_root") && v[0] == '/') snprintf(g_nbtf_root, sizeof g_nbtf_root, "%s", v);
+            else if (!strcmp(k, "mount_sda0")) g_mount_sda0 = (int)strtol(v, 0, 10);
         }
         line = next;
     }
@@ -1702,6 +2166,7 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
         cloud_step(cfd >= 0 && r > 0 ? pfd[g_nudp].revents : 0);
         poll_cmd();
         long now = (long)time(0);
+        if (g_restart_at && now >= g_restart_at) { g_restart_at = 0; restart_now(); }
         if (request_busy() && now - g_req.created > PENDING_TIMEOUT_S) {
             g_req.state = ST_DENIED;
             snprintf(g_req.msg, sizeof g_req.msg, "not approved within %d s", PENDING_TIMEOUT_S);

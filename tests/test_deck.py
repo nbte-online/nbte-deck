@@ -307,6 +307,31 @@ class DeckTest(unittest.TestCase):
         self.assertIn("app TestApp 1.0", out)
         self.assertNotIn("gone TestApp", out)
 
+    def test_info_lists_our_apps_first(self):
+        # many stock plugin folders: INFO is one packet, our apps (nbtapp.ini) must not be the ones cut off
+        for i in range(60):
+            os.makedirs(os.path.join(self.plugins, "StockPlugin%02d" % i))
+        os.makedirs(os.path.join(self.plugins, "Apps"))
+        for n, v in (("nbtapp.ini", "provides=apps-menu\n"), ("version.txt", "0.2.0\n")):
+            with open(os.path.join(self.plugins, "Apps", n), "w") as f:
+                f.write(v)
+        self.pair()
+        rc, out = self.client("info")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("app Apps 0.2.0 backups=0", out)
+        self.assertIn("app StockPlugin", out)                       # the rest still listed while there is room
+
+    def test_pairing_hides_the_web_code_status(self):
+        self.screen.cmd("pair")
+        time.sleep(0.4)
+        self.assertIn("Pairing open", self.screen.text())
+        self.pair()
+        end = time.time() + 3
+        while "Pairing open" in self.screen.text() and time.time() < end:
+            time.sleep(0.05)
+        self.assertNotIn("Pairing open", self.screen.text())
+        self.assertNotIn("Web code", self.screen.text())
+
     def test_denied_install_changes_nothing(self):
         self.pair()
         self.install(self.make_app("TestApp", "1.0"))
@@ -437,6 +462,155 @@ class DeckTest(unittest.TestCase):
         unpaired = dc.Link(dc.Udp("127.0.0.1", self.port), b"\x01" * 8)
         st, _ = unpaired.request(dc.HEROES, struct.pack("<I", 0), b"\x00" * 32, b"\x00" * 16)
         self.assertEqual(st, dc.UNKNOWN_CLIENT)
+
+    def test_diag_logs_only_with_diag_and_only_listed_files(self):
+        self.pair()
+        link = self.raw_session()
+        st, body = link.call(dc.LOGS, struct.pack("<I", 0))
+        self.assertEqual(st, dc.NOT_ALLOWED, body)                       # no Diag app: no logs at all
+        nl = os.path.join(self.plugins, "NetLink")
+        os.makedirs(nl)
+        big = "".join("line %05d\n" % i for i in range(40000))         # 440 KB
+        for name, text in (("netlink.log", big), ("wifi.txt", "ssid only\n"), ("cloud.txt", "box=1\nkey=2\n"),
+                           ("api_key.txt", "x"), ("lib.so", "x"), ("netlink.conf", "retry=60\n")):
+            with open(os.path.join(nl, name), "w") as f:
+                f.write(text)
+        os.makedirs(os.path.join(nl, "sub.log"))                          # a directory is never served
+        diag = os.path.join(self.plugins, "Diag")
+        os.makedirs(diag)
+        with open(os.path.join(diag, "nbtapp.ini"), "w") as f:
+            f.write("title=Diag\n")
+        with open(os.path.join(diag, "diag.conf"), "w") as f:
+            f.write("root=%s/\nroot=/etc\nroot=%s/../data\n" % (nl, nl))
+        with open(os.path.join(diag, "diag.sh"), "w") as f:
+            f.write('mkdir -p "$1"; echo "uptime ok" > "$1/snapshot.txt"\n')
+        names = {os.path.basename(r["path"]) for r in dc.logs(link)}
+        self.assertEqual(names, {"netlink.log", "wifi.txt", "netlink.conf"})
+        end = time.time() + 5                                               # diag.sh runs detached
+        while time.time() < end and "snapshot.txt" not in names:
+            time.sleep(0.2)
+            names = {os.path.basename(r["path"]) for r in dc.logs(link)}
+        self.assertIn("snapshot.txt", names)
+        got = dc.log_read(link, os.path.join(nl, "netlink.log"), limit=64 * 1024, window=4)
+        self.assertEqual(got["size"], len(big))
+        self.assertTrue(big.endswith(got["text"]))
+        self.assertTrue(64 * 1024 <= len(got["text"]) < 64 * 1024 + 1024)
+        self.assertEqual(dc.log_read(link, os.path.join(nl, "wifi.txt"))["text"], "ssid only\n")
+        for bad in (os.path.join(nl, "cloud.txt"), os.path.join(nl, "../NetLink/wifi.txt"), "/etc/passwd",
+                    os.path.join(self.data, "clients.txt")):
+            st, body = link.call(dc.LOG_READ, struct.pack("<I", 0) + bad.encode())
+            self.assertEqual(st, dc.BAD_NAME, (bad, body))
+
+    def restart_daemon(self, conf):
+        """stop the daemon, write state/deck.conf, start it again (the pairing is kept in data/)"""
+        self.proc.terminate()
+        self.proc.wait(5)
+        with open(os.path.join(self.state, "deck.conf"), "w") as f:
+            f.write(conf)
+        os.unlink(os.path.join(self.state, "screen.txt"))
+        self.proc = subprocess.Popen([DAEMON, "serve", "--state", self.state, "--data", self.data,
+                                      "--plugins", self.plugins, "--port", str(self.port)],
+                                     stdout=self.log, stderr=self.log)
+        end = time.time() + 5
+        while not self.screen.text() and time.time() < end:
+            time.sleep(0.05)
+
+    def test_restart_asks_then_runs_the_command(self):
+        self.pair()
+        mark = os.path.join(self.tmp, "restarted")
+        self.restart_daemon("restart_cmd=echo yes > %s\n" % mark)
+        rc, out = self.client("info")
+        self.assertIn("can restart", out)
+        t, res = self.screen.decide_later(False)
+        rc, out = self.client("restart")
+        t.join(5)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Restart the head unit now?", res["text"])
+        time.sleep(4)
+        self.assertFalse(os.path.exists(mark), "denied: nothing runs")
+        t, res = self.screen.decide_later(True)
+        rc, out = self.client("restart")
+        t.join(5)
+        self.assertEqual(rc, 0, out)
+        end = time.time() + 8
+        while not os.path.exists(mark) and time.time() < end:
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(mark), "approved: the restart command ran")
+
+    def _fake_release(self, launcher, tamper=False):
+        """an NBTRLS3-shaped release: header, manifest, signature bytes, the launcher first, one more component"""
+        other = b"gui bytes"
+        sha = hashlib.sha256(b"not the launcher" if tamper else launcher).hexdigest()
+        man = ("version=0.40.1\nsequence=40001\nplatform=qnx65-armv7\ncompat=nbt-evo-dev\nlauncher_size=%d\n"
+               "launcher_sha256=%s\ngui_size=%d\ngui_sha256=%s\n" % (len(launcher), sha, len(other),
+                                                                     hashlib.sha256(other).hexdigest())).encode()
+        sig = b"S" * 384
+        return b"NBTRLS3\n" + struct.pack(">II", len(man), len(sig)) + man + sig + launcher + other
+
+    def _nbtf_launchers(self, root):
+        """fake NBT Manager launchers (shell): bootstrap installs the provisioning one into root/manager"""
+        prov = ("#!/bin/sh\n[ \"$1\" = --provision-app ] || exit 2\ncat > %s/provision.stdin\n"
+                "echo \"$@\" > %s/provision.args\nmkdir -p %s/apps/$2 %s/state/$2\necho version=1.0.1 > %s/state/$2/installed\n"
+                "echo PROVISIONED\n" % (self.tmp, self.tmp, root, root, root))
+        with open(os.path.join(self.tmp, "prov.sh"), "w") as f:
+            f.write(prov)
+        boot = ("#!/bin/sh\n[ \"$1\" = --bootstrap-manager ] || exit 2\ncat > %s/bootstrap.stdin\n"
+                "echo \"$@\" > %s/bootstrap.args\nmkdir -p %s/manager\ncp %s/prov.sh %s/manager/nbt-manager-launcher\n"
+                "chmod 755 %s/manager/nbt-manager-launcher\necho checking...\necho INSTALLED\n"
+                % (self.tmp, self.tmp, root, self.tmp, root, root))
+        return boot.encode()
+
+    def _send_nbtf(self, blob, name, approve=True):
+        path = os.path.join(self.tmp, name + ".ndknbt")
+        with open(path, "wb") as f:
+            f.write(blob)
+        t, res = self.screen.decide_later(approve)
+        rc, out = self.client("install", path)
+        t.join(5)
+        self.assertNotIn("error", res)
+        return rc, out, res.get("text", "")
+
+    def test_nbtf_manager_then_app_through_their_launcher(self):
+        self.pair()
+        root = os.path.join(self.tmp, "nbtm")
+        self.restart_daemon("nbtf_root=%s\n" % root)
+        key = b"-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----\n"
+        app = b"NBTPKG app bytes" * 100
+        # an application before NBT Manager: refused, nothing run
+        rc, out, _ = self._send_nbtf(dc.pack_nbtf(dc.NBTF_APP, "drive-view", "1.0.1", "nbt_6.5_armv7", key, app),
+                                     "drive-view")
+        self.assertEqual(rc, 1)
+        self.assertIn("install NBT Manager first", out)
+        # a release whose launcher does not match its manifest: refused before anything runs
+        boot = self._nbtf_launchers(root)
+        bad = dc.pack_nbtf(dc.NBTF_MANAGER, "manager", "0.40.1", "nbt-evo-dev", key, self._fake_release(boot, True))
+        rc, out, _ = self._send_nbtf(bad, "manager")
+        self.assertEqual(rc, 1)
+        self.assertIn("does not match the release manifest", out)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "bootstrap.args")))
+        # NBT Manager: the launcher from the release runs with key + release on stdin
+        rel = self._fake_release(boot)
+        rc, out, screen = self._send_nbtf(dc.pack_nbtf(dc.NBTF_MANAGER, "manager", "0.40.1", "nbt-evo-dev", key, rel),
+                                          "manager")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Install NBT Manager (NBTFoundry)", screen)
+        self.assertIn("Installed NBT Manager 0.40.1", out)
+        args = open(os.path.join(self.tmp, "bootstrap.args")).read().split()
+        self.assertEqual(args, ["--bootstrap-manager", str(len(key)), str(len(rel)), "nbt-evo-dev",
+                                hashlib.sha256(rel).hexdigest()])
+        self.assertEqual(open(os.path.join(self.tmp, "bootstrap.stdin"), "rb").read(), key + rel)
+        # then the application, with the installed launcher
+        rc, out, screen = self._send_nbtf(dc.pack_nbtf(dc.NBTF_APP, "drive-view", "1.0.1", "nbt_6.5_armv7", key, app),
+                                          "drive-view")
+        self.assertEqual(rc, 0, out)
+        args = open(os.path.join(self.tmp, "provision.args")).read().split()
+        self.assertEqual(args, ["--provision-app", "drive-view", "nbt_6.5_armv7", str(len(key)), str(len(app)),
+                                hashlib.sha256(app).hexdigest()])
+        self.assertEqual(open(os.path.join(self.tmp, "provision.stdin"), "rb").read(), key + app)
+        rc, out = self.client("info")
+        self.assertIn("nbtf manager\n", out)
+        self.assertIn("nbtf app drive-view 1.0.1\n", out)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "nbtf")), "staging removed")
 
     def test_unpair_and_forget(self):
         self.pair()
