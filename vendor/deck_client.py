@@ -2,7 +2,7 @@
 """deck_client.py - PC side of the App Installer (apps/deck): pair with the head unit, install / remove / roll back
 HMI plug-in apps over the car Wi-Fi. Protocol: apps/deck/src/ndk_proto.h. Python 3 stdlib only.
 
-    deck_client.py pair     [--host IP] [--name "Anton's Mac"]   open "Pair new device" on the iDrive screen first
+    deck_client.py pair     [--host IP] [--name "My Mac"]   open "Pair new device" on the iDrive screen first
     deck_client.py info     [--host IP]                         installed apps, versions, backups
     deck_client.py install  APP_DIR_OR_PKG [--host IP]           e.g. ../packages/RCDash
     deck_client.py remove   APP [--host IP]
@@ -37,11 +37,13 @@ PORT = 50020
 DEFAULT_HOST = "172.16.224.1"          # head unit on its own Wi-Fi AP (uap0); ENET: 169.254.199.119
 HDR, MAC = 20, 16
 CHUNK = 1024
-MAX_PKG = 16 * 1024 * 1024
+MAX_PKG = 32 * 1024 * 1024                    # Deck >= 1.4.1 (older ones: 16 MiB)
 
 PAIR_REQ, PAIR_POLL, HELLO = 0x01, 0x02, 0x03
 INFO, BEGIN, DATA, COMMIT, STATUS, REMOVE, ROLLBACK, UNPAIR = 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
 HEROES, HERO_READ = 0x18, 0x19                 # read-only hero pictures, Deck >= 1.3.0
+LOGS, LOG_READ = 0x1A, 0x1B                    # Diag logs, Deck >= 1.4.0 with the Diag app installed
+RESTART = 0x1C                                 # Deck >= 1.4.0 ("can restart" in INFO): asks, then restarts the unit
 OK, NOT_ALLOWED, BUSY, PENDING, DENIED, UNKNOWN_CLIENT = 0, 1, 2, 3, 4, 5
 BAD_NAME, TOO_BIG, BAD_REQUEST, BAD_PACKAGE, FAILED, BAD_MAC, REPLAY, NO_SESSION = 6, 7, 8, 9, 10, 11, 12, 13
 STATUS_NAMES = {0: "ok", 1: "not allowed", 2: "busy", 3: "pending", 4: "denied", 5: "not paired", 6: "bad name",
@@ -378,6 +380,11 @@ class Link:
 
 def _slices(link, ptype, tail, window):
     """total u32 | chunk replies (HEROES / HERO_READ) -> the whole bytes; window = requests per round trip"""
+    return _slices_from(link, ptype, tail, window)[0]
+
+
+def _slices_from(link, ptype, tail, window, limit=0):
+    """-> (bytes, total, start): with limit only the last ~limit bytes (start = where they begin in the file)"""
     def one(off):
         return link.call(ptype, struct.pack("<I", off) + tail)
 
@@ -392,9 +399,15 @@ def _slices(link, ptype, tail, window):
     total = struct.unpack("<I", body[:4])[0]
     if total > 8 * 1024 * 1024:
         raise DeckError("answer too big")
-    parts = {0: body[4:]}
     step = len(body) - 4 or 1024
-    offs = list(range(step, total, step))
+    start = 0
+    parts = {0: body[4:]}
+    if limit and total > limit:
+        start = (total - limit) // step * step
+        parts = {}
+        offs = list(range(start, total, step))
+    else:
+        offs = list(range(step, total, step))
     for i in range(0, len(offs), max(1, window)):
         chunk = offs[i:i + max(1, window)]
         for off, (st, b) in zip(chunk, many(chunk)):
@@ -402,9 +415,9 @@ def _slices(link, ptype, tail, window):
                 raise DeckError("%s @%d: %s" % (STATUS_NAMES.get(st, st), off, b.decode("ascii", "replace")))
             parts[off] = b[4:]
     data = b"".join(parts[o] for o in sorted(parts))
-    if len(data) != total:
-        raise DeckError("short answer: %d of %d bytes" % (len(data), total))
-    return data
+    if len(data) != total - start:
+        raise DeckError("short answer: %d of %d bytes" % (len(data), total - start))
+    return data, total, start
 
 
 def heroes(link, window=1):
@@ -420,6 +433,23 @@ def heroes(link, window=1):
 def hero_read(link, brand, theme, chassis, window=1):
     """PNG bytes of one hero picture as it is on the car now."""
     return _slices(link, HERO_READ, ("%s/%s/%s" % (brand, theme, chassis)).encode(), window)
+
+
+def logs(link, window=1):
+    """Diag: [{path, size}] of the log files Deck may serve (Deck >= 1.4.0 and the Diag app on the car).
+    Asking also refreshes Diag's snapshot.txt on the car (ready a few seconds later)."""
+    out = []
+    for line in _slices(link, LOGS, b"", window).decode("utf-8", "replace").splitlines():
+        w = line.split(" ", 1)
+        if len(w) == 2 and w[0].isdigit() and w[1].startswith("/"):
+            out.append({"path": w[1], "size": int(w[0])})
+    return out
+
+
+def log_read(link, path, limit=256 * 1024, window=1):
+    """The last ~limit bytes of one listed log -> {"text", "size", "start"} (start > 0: the head was cut)."""
+    data, total, start = _slices_from(link, LOG_READ, path.encode("ascii", "replace"), window, limit)
+    return {"text": data.decode("utf-8", "replace"), "size": total, "start": start}
 
 
 # ---- config --------------------------------------------------------------------------------------------------
@@ -510,7 +540,26 @@ def pack(app_dir, name=None, version=None):
     return name, version, bytes(out), len(entries)
 
 
+NBTF_MANAGER, NBTF_APP = 1, 2
+
+
+def pack_nbtf(kind, app_id, version, compat, key, payload):
+    """An NDKNBT1 package (Deck >= 1.4.0, "can nbtf"): an NBTFoundry release (.nbtr, kind 1) or application (.nbt,
+    kind 2) with the public key NBT Manager's launcher verifies it against. Deck runs that launcher after Approve."""
+    def field(v, n):
+        b = v.encode("ascii")
+        if not b or len(b) > n:
+            raise DeckError("NDKNBT1 field too long: %r" % v)
+        return b.ljust(n, b"\0")
+    if kind not in (NBTF_MANAGER, NBTF_APP) or not key or not payload:
+        raise DeckError("bad NDKNBT1 package")
+    return (b"NDKNBT1\n" + bytes([kind]) + field(app_id, 32) + field(version, 16) + field(compat, 32)
+            + struct.pack("<II", len(key), len(payload)) + key + payload)
+
+
 def read_pkg_name(blob):
+    if blob[:8] == b"NDKNBT1\n" and len(blob) > 97:
+        return blob[9:41].rstrip(b"\0").decode(), blob[41:57].rstrip(b"\0").decode()
     if blob[:8] != b"NDKPKG1\n" or len(blob) < 60:
         raise DeckError("not an NDK package")
     return blob[8:40].rstrip(b"\0").decode(), blob[40:56].rstrip(b"\0").decode()
@@ -536,12 +585,19 @@ def show_code(code):
 
 
 # ---- commands ------------------------------------------------------------------------------------------------
-def wait_decision(link, req_id, what):
-    """Waits up to 150 s for the person to press Approve or Decline on the iDrive screen."""
+def wait_decision(link, req_id, what, busy=0):
+    """Waits up to 150 s for the person to press Approve or Decline on the iDrive screen. busy: seconds more during
+    which Deck may not answer at all (an NBT Manager launcher runs after Approve and Deck waits for it)."""
     say("%s: press Approve on the iDrive screen (App Installer) ..." % what)
-    end = time.time() + 150
+    end = time.time() + 150 + busy
     while time.time() < end:
-        st, body = link.call(STATUS, struct.pack("<I", req_id))
+        try:
+            st, body = link.call(STATUS, struct.pack("<I", req_id))
+        except DeckError as e:
+            if not busy or "answer" not in str(e):
+                raise
+            time.sleep(2)
+            continue
         if st != PENDING:
             text = body.decode("ascii", "replace")
             if st == OK:
@@ -613,10 +669,20 @@ def cmd_install(a):
             raise DeckError("DATA @%d: %s - %s" % (off, STATUS_NAMES.get(st, st), body.decode("ascii", "replace")))
         progress(min(off + CHUNK, len(blob)), len(blob))
     say("  sent %d / %d in %.1fs" % (len(blob), len(blob), time.time() - t0))
-    st, body = link.call(COMMIT)
+    st, body = link.call(COMMIT, tries=40)      # Deck hashes the whole package first: ~30 s for big ones on a slow unit
     if st != OK or len(body) != 4:
         raise DeckError("COMMIT: %s - %s" % (STATUS_NAMES.get(st, st), body.decode("ascii", "replace")))
-    return wait_decision(link, struct.unpack("<I", body)[0], "Install %s %s" % (name, version))
+    return wait_decision(link, struct.unpack("<I", body)[0], "Install %s %s" % (name, version),
+                         busy=330 if blob[:8] == b"NDKNBT1\n" else 0)
+
+
+def cmd_restart(a):
+    """Asks on the iDrive screen to restart the head unit (Deck >= 1.4.0); it restarts ~3 s after Approve."""
+    link = session(a)
+    st, body = link.call(RESTART)
+    if st != OK or len(body) != 4:
+        raise DeckError("RESTART: %s - %s" % (STATUS_NAMES.get(st, st), body.decode("ascii", "replace")))
+    return wait_decision(link, struct.unpack("<I", body)[0], "Restart the head unit")
 
 
 def cmd_remove_or_rollback(a, ptype, what):
@@ -694,6 +760,7 @@ def main(argv=None):
     for c in ("remove", "rollback"):
         sub.add_parser(c).add_argument("app")
     sub.add_parser("unpair")
+    sub.add_parser("restart")
     p = sub.add_parser("pack")
     p.add_argument("app_dir")
     p.add_argument("out")
@@ -718,6 +785,8 @@ def main(argv=None):
             return cmd_remove_or_rollback(a, ROLLBACK, "Roll back")
         if a.cmd == "unpair":
             return cmd_unpair(a)
+        if a.cmd == "restart":
+            return cmd_restart(a)
         if a.cmd == "pack":
             return cmd_pack(a)
         if a.cmd in ("relay-wifi", "relay-status"):

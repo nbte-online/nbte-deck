@@ -48,6 +48,7 @@ char g_shown[1024];
 unsigned g_shownId;                              // pending request id in the text on the screen now
 long g_forgetArmed;
 long g_statusUntil;
+bool g_pairStatus;                               // the status line says "Pairing open" (cleared when the daemon closes the window)
 
 void alog(const char* fmt, ...) {
     char line[400];
@@ -76,6 +77,7 @@ void statePath(char* dst, size_t n, const char* name) { snprintf(dst, n, "%s/%s"
 
 void setStatus(bmw::PluginApp* app, const char* text, int seconds) {
     app->updateModel(kStatusModel, text);
+    g_pairStatus = false;
     g_statusUntil = seconds ? (long)time(0) + seconds : 0;
 }
 
@@ -145,6 +147,9 @@ void showStatus(bmw::PluginApp* app) {
     statePath(path, sizeof path, "screen.txt");
     int n = readText(path, text, sizeof text);
     showText(app, n > 0 ? text : "id=0\n\nStarting...\n\n\n\n\n\n");
+    // paired (or the window ran out) before the 120 s: the daemon's line 1 no longer says "Pairing open"
+    const char* l1 = n > 0 ? strchr(text, '\n') : 0;
+    if (g_pairStatus && l1 && strncmp(l1 + 1, "Pairing open", 12) != 0) setStatus(app, kStatusIdle, 0);
 }
 
 // ---- polling (bmw::Runnable stand-in: vtable D1, D0, run) ------------------------------------------------------
@@ -222,7 +227,7 @@ bool sendCmd(const char* cmd) {
 bool onPair(void*, const bmw::Parcel&) {
     if (!g_live) return true;
     ensureServer();
-    if (sendCmd("pair")) setStatus(g_live, "Pairing open: pair on device", 120);
+    if (sendCmd("pair")) { setStatus(g_live, "Pairing open: pair on device", 120); g_pairStatus = true; }
     startPolling(g_live);
     return true;
 }
