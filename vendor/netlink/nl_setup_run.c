@@ -301,6 +301,13 @@ static int esp_has_hotspot(void) {
     return strstr(text, want) != 0;
 }
 
+/* the ESP32 is already online (wifi=up): it keeps a hotspot of its own, the hotspot steps are done (T39) */
+static int esp_online(void) {
+    char path[200], text[512];
+    nl_state_path(path, sizeof path, "esp-status");
+    return nl_read_file(path, text, sizeof text) > 0 && strstr(text, " wifi=up") != 0;
+}
+
 /* what the ESP32 reports (the pump keeps its last replies in <state>), shown on the status row */
 static void esp_note(void) {
     char path[200], text[512], note[48] = "";
@@ -345,6 +352,7 @@ static void probe(int online, const char *local_ip, int checks) {
         if (g_serial) F.usb_stack = F.usb_stack && serial_up();
         F.usb_found = F.usb_stack || usb_scan(&bus, &dev) || g_serial;
         if (g_serial && F.usb_stack && !F.esp_told) F.esp_told = esp_has_hotspot();
+        if (g_serial && F.usb_stack && esp_online()) F.hotspot_known = F.esp_told = 1;
         if (g_serial && F.usb_stack && !F.online) esp_note();
     }
     if (g_path == NL_PATH_WIFI) F.joined = nl_pid_alive(g_wpa_pid);

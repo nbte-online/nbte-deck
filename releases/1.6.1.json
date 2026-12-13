@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.6.1",
+  "sha256": "b9eb89e8a5fbc925e9cb9c7d395ed965ff7f35b95e51dc1dcf0f565204115c88",
+  "bytes": 445937,
+  "files": 8,
+  "released": "2026-12-13",
+  "notes": [
+    "Store: Official / Community tabs and a settings gear, reachable by the knob and by touch; the card of an installed app has Open / Update / Remove; ratings on tiles and cards. Apps manager shows every official app, installed or not."
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

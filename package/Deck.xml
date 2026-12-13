@@ -11,6 +11,20 @@
       <raAction id="604" />
       <hmiAction id="605" target="660" />
       <hmiAction id="606" target="670" />
+      <hmiAction id="607" target="690" />
+      <hmiAction id="608" target="710" />
+      <raAction id="641" />
+      <raAction id="642" />
+      <raAction id="620" />
+      <raAction id="621" />
+      <raAction id="622" />
+      <raAction id="623" />
+      <raAction id="624" />
+      <raAction id="625" />
+      <raAction id="626" />
+      <raAction id="627" />
+      <raAction id="628" />
+      <raAction id="629" />
     </actions>
     <models>
       <raDataModel id="611" />
@@ -21,10 +35,23 @@
       <raDataModel id="616" />
       <raDataModel id="617" />
       <raDataModel id="618" />
+      <raDataModel id="619" />
+      <raDataModel id="630" />
+      <raDataModel id="631" />
+      <raDataModel id="632" />
+      <raDataModel id="633" />
+      <raDataModel id="634" />
+      <raDataModel id="635" />
+      <raDataModel id="636" />
+      <raDataModel id="637" />
+      <raListModel id="640" />
     </models>
     <events>
       <!-- shows the main screen: fired when the Apps list opens this app (sdk nbte_apps.hpp) -->
       <focusEvent id="60" target="650" />
+      <!-- Add apps (src/deck_app.cpp aaNavPoll): a card opens state 712 over 710, so the HMI Back key leaves it -->
+      <focusEvent id="61" target="712" />
+      <focusEvent id="62" target="710" />
     </events>
     <hmiStates>
       <hmiState id="650" text="App Installer">
@@ -32,8 +59,10 @@
           <label id="672" model="612" text=" "><properties><property id="2" value="false"/></properties></label>
           <label id="673" model="613" text=" "><properties><property id="2" value="false"/></properties></label>
           <label id="674" model="614" text=" "><properties><property id="2" value="false"/></properties></label>
+          <button id="687" action="607" text="Review queue" />
           <button id="681" action="602" text="Approve" />
           <button id="682" action="603" text="Deny" />
+          <button id="688" action="608" text="Add apps" />
           <button id="683" action="601" text="Pair new device" />
           <button id="686" action="606" text="Status" />
           <button id="685" action="605" text="How to" />
@@ -47,6 +76,34 @@
           <label id="675" model="615" text=" "><properties><property id="2" value="false"/></properties></label>
           <label id="676" model="616" text=" "><properties><property id="2" value="false"/></properties></label>
           <label id="677" model="617" text=" "><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="690" parentId="650" text="Queue">
+        <components>
+          <label id="699" model="619" text=" "><properties><property id="2" value="false"/></properties></label>
+          <button id="700" action="620" model="630" text=" " />
+          <button id="701" action="621" model="631" text=" " />
+          <button id="702" action="622" model="632" text=" " />
+          <button id="703" action="623" model="633" text=" " />
+          <button id="704" action="624" model="634" text=" " />
+          <button id="705" action="625" model="635" text=" " />
+          <button id="706" action="626" model="636" text=" " />
+          <button id="707" action="627" model="637" text=" " />
+          <button id="708" action="628" text="Approve ticked" />
+          <button id="709" action="629" text="Cancel queue" />
+        </components>
+      </hmiState>
+      <!-- Add apps (Deck >= 1.6.0): addapps-qnx draws the screen over it; the only item, list 711 (blank rows), is the
+           knob: selectAction 642 reports the row, a press (641) works the selection (src/deck_app.cpp onAaSelect) -->
+      <hmiState id="710" parentId="650" text="Add apps">
+        <components>
+          <list id="711" model="640" action="641" selectAction="642" />
+        </components>
+      </hmiState>
+      <!-- an app's card or the Connect card on the Add apps screen: the same knob list; Back returns to 710 -->
+      <hmiState id="712" parentId="710" text="Add apps">
+        <components>
+          <list id="713" model="640" action="641" selectAction="642" />
         </components>
       </hmiState>
       <hmiState id="660" parentId="650" text="How to">

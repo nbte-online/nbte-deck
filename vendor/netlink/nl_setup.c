@@ -100,8 +100,8 @@ static void internet_step(Builder *b, const NlFacts *f, const char *fail1, const
 }
 
 static void hotspot_step(Builder *b, const NlFacts *f) {
-    if (!step(b, "Enter the hotspot", f->hotspot_known)) return;
-    hints(b->p, "Turn on the iPhone hotspot,", "then enter its name, password");
+    if (!step(b, "Choose the hotspot", f->hotspot_known)) return;
+    hints(b->p, "Turn on the iPhone hotspot,", "choose it, type the password");
     b->p->user = NL_USER_HOTSPOT;
 }
 
@@ -624,4 +624,35 @@ int nl_speller_text(const unsigned char *p, unsigned n, char *out, int cap) {
     }
     out[len] = 0;
     return len;
+}
+
+int nl_scan_names(const char *reply, char names[][NL_SSID_BYTES], int max) {
+    const char *p = reply ? strchr(reply, ':') : 0;
+    int count = 0;
+    if (!p || strncmp(reply, "ok scan", 7)) return 0;
+    p++;
+    while (*p && count < max) {
+        const char *end = strstr(p, " | "), *stop;
+        if (!end) end = p + strlen(p);
+        while (p < end && *p == ' ') p++;
+        stop = end;
+        while (stop > p && (stop[-1] == '\n' || stop[-1] == '\r' || stop[-1] == ' ')) stop--;
+        if (stop > p && stop[-1] == ')') {                       /* " (-48)" */
+            const char *open_paren = stop - 1;
+            while (open_paren > p && *open_paren != '(') open_paren--;
+            if (*open_paren == '(' && open_paren == p) stop = p;          /* a hidden network: no name */
+            else if (*open_paren == '(' && open_paren[-1] == ' ') stop = open_paren - 1;
+        }
+        size_t n = (size_t)(stop - p);
+        if (n > 0 && n < NL_SSID_BYTES) {
+            int seen = 0;
+            for (int i = 0; i < count && !seen; i++) seen = strlen(names[i]) == n && !strncmp(names[i], p, n);
+            if (!seen) {
+                memcpy(names[count], p, n);
+                names[count++][n] = 0;
+            }
+        }
+        p = *end ? end + 3 : end;
+    }
+    return count;
 }

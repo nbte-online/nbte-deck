@@ -8,8 +8,14 @@
  *   deck-qnx heroes                (prints "brand theme CHASSIS sha256 size" per hero picture)
  *
  * Config (key=value): port=50020 data=/var/opt/nbtdeck plugins=/var/opt/hmi/data/ID5/Plugins idle_exit=1800
- * State dir (RAM): deck.pid, screen.txt (for the screen), cmd (from the screen: pair | approve ID | deny ID | forget),
- *                  deck.log
+ * State dir (RAM): deck.pid, screen.txt (for the screen), cmd (from the screen: pair | approve ID | deny ID | forget |
+ *                  aa open | aa close | aa press), aa_ring (the Add apps ring list's row, rewritten per notch), deck.log
+ *
+ * Add apps (Deck >= 1.6.0, T42): "aa open" starts the renderer (aa_renderer=, default <plugins>/Deck/addapps-qnx;
+ * "none" = no renderer; screen_lib= becomes its BDFS_SCREEN_LIB, default <plugins>/_emu/sidecar-wrap.so when that
+ * emulator-only wrapper is there) and writes its model (aa_model=, default
+ * /dev/shmem/addapps.txt, format aa_ui.h); the catalog comes from the paired account (CATALOG, ndk_proto.h), asked for
+ * with the sync header X-Want. Install pressed there = consent for that install from a "web:" client (aa_ctl.h).
  * Data dir (persistent /var): clients.txt (paired devices: id, key, name), incoming.pkg, stage/, backup/<App>.<time>/
  *
  * Install = stage every file (sha256 checked after write) -> move the current app folder to backup/ -> move the staged
@@ -42,8 +48,12 @@
 #define QM_WNOHANG_OR_HOST WNOHANG
 #endif
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
+#include "aa_ctl.h"                     /* the Add apps screen (T42) */
 
-#define DECK_VERSION "1.4.2"
+#define DECK_VERSION "1.6.1"
+/* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
+#define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
+#define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
 #define MAX_UDP 4
 #define MAX_CLIENTS 16
 #define MAX_FILES 128
@@ -65,7 +75,7 @@ typedef struct {
     int last_resp_len;
 } Session;
 
-enum { REQ_NONE, REQ_PAIR, REQ_INSTALL, REQ_REMOVE, REQ_ROLLBACK, REQ_RESTART, REQ_NBTF };
+enum { REQ_NONE, REQ_PAIR, REQ_INSTALL, REQ_REMOVE, REQ_ROLLBACK, REQ_RESTART, REQ_NBTF, REQ_QUEUE };
 enum { ST_PENDING, ST_DONE, ST_DENIED, ST_FAILED };
 typedef struct {
     unsigned id;
@@ -76,6 +86,13 @@ typedef struct {
     char msg[160];
     long created;
 } Request;
+
+/* A queue of actions (QUEUE, Deck >= 1.5.0): shown as one request with a row per action that the user can untick;
+ * Approve stores the ticked ones for QUEUE_OK_S, and their own requests from the same client then need no second
+ * Approve (each is matched and used up once). Deny or a timeout leaves nothing approved. */
+#define QUEUE_MAX 8
+#define QUEUE_OK_S 1800
+typedef struct { char op[10]; char name[33]; char title[33]; int keep; } QItem;
 
 typedef struct {                                 /* pairing in progress (kept after approval so polls still verify) */
     int used;
@@ -105,6 +122,13 @@ static Client g_clients[MAX_CLIENTS];
 static int g_nclients;
 static Session g_sessions[MAX_CLIENTS + 2];
 static Request g_req;
+static QItem g_q[QUEUE_MAX];                      /* the queue on the screen (REQ_QUEUE) */
+static int g_nq;
+static QItem g_ok[QUEUE_MAX];                     /* approved with a queue, not used yet */
+static int g_nok;
+static long g_ok_until;
+static uint8_t g_ok_client[8];
+static unsigned g_auto_req;                       /* request approved with the queue: decided on the next loop turn */
 static unsigned g_next_req = 1;
 static Pairing g_pair;
 static Transfer g_xfer;
@@ -112,9 +136,9 @@ static Pkg g_pkg;
 static long g_pair_until;
 static long g_last_activity;
 static char g_last_result[160] = "";
-static char g_last_screen[1024];
+static char g_last_screen[2048];
 static unsigned long g_bad_mac;
-static char g_restart_cmd[200] = "OnOffDSICommander appreset";   /* the whole head unit (iDrive cannot restart alone) */
+static char g_restart_cmd[200] = "/opt/core/bin/OnOffDSICommander appreset";   /* the whole head unit; not on PATH */
 static long g_restart_at;                          /* when the approved restart runs (after STATUS could say OK) */
 static char g_nbtf_root[160] = "/var/opt/nbt-manager";   /* NBT Manager's root (NBTFoundry), for NDKNBT1 packages */
 #ifdef QNX_TARGET
@@ -123,7 +147,7 @@ static int g_mount_sda0 = 1;                       /* NBT Manager's setup writes
 static int g_mount_sda0 = 0;
 #endif
 static int nbtf_install(char *msg, size_t msgn);
-static void restart_now(void);
+static int restart_now(void);
 static size_t nbtf_info(char *out, size_t cap);
 
 /* ---- small helpers ------------------------------------------------------------------------------------------ */
@@ -457,6 +481,7 @@ static struct {
     char dns[96];
     char box[33], key[65];
     int st, fd, stack, nstacks, fails, sent_pair;
+    char sent_want[48];                  /* X-Want of the sync in flight: dropped from g_aa.want when it got a 200 */
     char stacks[CL_MAX_STACKS][32];
     uint32_t addr;
     int have_addr;
@@ -475,6 +500,10 @@ static long now_ms(void) {
     clock_gettime(NDK_CLOCK_MONOTONIC, &ts);
     return (long)ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
+
+/* seconds for timers (pairing window, pending requests, idle exit): the head unit sets its clock after start, often
+   by years, and a wall-clock deadline then shows "Pairing open: 1259414149 s" or runs out at once */
+static long mono_s(void) { return now_ms() / 1000L; }
 
 /* a successful sync within the last 2 minutes */
 static int cloud_online(void) { return g_cl.st != CL_OFF && g_cl.online_until_ms > now_ms(); }
@@ -495,9 +524,14 @@ static void ndk_send(int fd, const uint8_t *pkt, unsigned n, const struct sockad
 }
 
 /* lines 1-4 above Approve/Deny, 5-7 below (see deck_app.cpp / Deck.xml) */
+static const char *queue_verb(const char *op) {
+    return !strcmp(op, "install") ? "Install" : !strcmp(op, "update") ? "Update" : !strcmp(op, "remove") ? "Remove"
+         : "Roll back";
+}
+
 static void write_screen(void) {
-    char text[1024], path[200], l1[96], l2[96], l3[96] = "", l4[96] = "", l5[96], l6[96], l7[96] = "";
-    long now = (long)time(0);
+    char text[2048], path[200], l1[96], l2[96], l3[96] = "", l4[96] = "", l5[96], l6[96], l7[96] = "";
+    long now = mono_s();
     int pending = g_req.kind != REQ_NONE && g_req.state == ST_PENDING;
     if (g_pair_until > now)
         snprintf(l1, sizeof l1, "Pairing open: %ld s", g_pair_until - now);
@@ -520,8 +554,14 @@ static void write_screen(void) {
         snprintf(l7, sizeof l7, "Receiving: %u%%", (unsigned)(g_xfer.high * 100u / g_xfer.size)   /* <= 16 MB: fits u32 */);
     else if (pending)
         snprintf(l7, sizeof l7, "Paired devices: %d", g_nclients);
-    snprintf(text, sizeof text, "id=%u\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n",
-             pending ? g_req.id : 0, l1, l2, l3, l4, l5, l6, l7);
+    int tn = snprintf(text, sizeof text, "id=%u\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n",
+                      pending ? g_req.id : 0, l1, l2, l3, l4, l5, l6, l7);
+    if (pending && g_req.kind == REQ_QUEUE) {     /* after the 7 lines: "q=N" and one "keep|text" row per action */
+        tn += snprintf(text + tn, sizeof text - (size_t)tn, "q=%d\n", g_nq);
+        for (int i = 0; i < g_nq && tn < (int)sizeof text; i++)
+            tn += snprintf(text + tn, sizeof text - (size_t)tn, "%d|%s %s\n", g_q[i].keep, queue_verb(g_q[i].op),
+                           g_q[i].title);
+    }
     if (!strcmp(text, g_last_screen)) return;
     snprintf(g_last_screen, sizeof g_last_screen, "%s", text);
     pathf(path, sizeof path, g_state, "screen.txt");
@@ -544,11 +584,53 @@ static unsigned request_new(int kind, const uint8_t client[8], const char *app) 
     g_req.state = ST_PENDING;
     memcpy(g_req.client, client, 8);
     snprintf(g_req.app, sizeof g_req.app, "%s", app ? app : "");
-    g_req.created = (long)time(0);
+    g_req.created = mono_s();
     return g_req.id;
 }
 
 static int request_busy(void) { return g_req.kind != REQ_NONE && g_req.state == ST_PENDING; }
+
+/* the request just made (g_req) was ticked and approved in a queue from the same client: use that approval up */
+static void queue_match(void) {
+    if (!g_nok || mono_s() > g_ok_until || memcmp(g_ok_client, g_req.client, 8)) return;
+    for (int i = 0; i < g_nok; i++) {
+        const char *op = g_ok[i].op;
+        int kind_ok = g_req.kind == REQ_INSTALL || g_req.kind == REQ_NBTF ? !strcmp(op, "install") || !strcmp(op, "update")
+                    : g_req.kind == REQ_REMOVE ? !strcmp(op, "remove") : g_req.kind == REQ_ROLLBACK && !strcmp(op, "rollback");
+        if (!kind_ok || strcmp(g_ok[i].name, g_req.app)) continue;
+        memmove(&g_ok[i], &g_ok[i + 1], sizeof g_ok[0] * (size_t)(g_nok - i - 1));
+        g_nok--;
+        g_auto_req = g_req.id;
+        logf_("request %u: approved with the queue", g_req.id);
+        return;
+    }
+}
+
+/* ---- Add apps (T42): state is aa_ctl.c, here the files, the renderer and the install it asked for ------------- */
+static AaCtl g_aa;
+static int g_aa_list_layout;                  /* deck.conf addapps_view=list: the plain list, not the icon grid */
+static char g_aa_model[160] = "/dev/shmem/addapps.txt", g_aa_renderer[200] = "", g_screen_lib[200] = "";
+static char g_aa_job[33];                         /* the app Install was pressed for, until it is done or failed */
+static unsigned g_aa_req;                         /* its request id, 0 until COMMIT */
+static long g_aa_job_seen, g_aa_respawn_at;
+static int g_aa_pid, g_aa_ring = -1;
+static char g_aa_community[33];                   /* a Community app pressed: its packages come as several requests */
+static long g_aa_orphan_ms;                       /* when a touch last acted without the HMI's press */
+static unsigned g_aa_tap_seen;                    /* the last touch (aa_tap) a press used */
+
+/* the request just made (g_req) is the install the owner pressed on the Add apps screen, or one it needs */
+static void aa_match(const Client *c) {
+    if (g_req.kind != REQ_INSTALL && g_req.kind != REQ_NBTF) return;
+    if (strncmp(c->name, "web:", 4) || !aa_ctl_consents(&g_aa, g_req.app, mono_s())) return;
+    if (g_aa_community[0]) {                      /* each of its packages: the screen follows the latest */
+        snprintf(g_aa_job, sizeof g_aa_job, "%s", g_aa_community);
+        g_aa_req = g_req.id;
+        g_aa_job_seen = mono_s();
+    }
+    if (!strcmp(g_req.app, g_aa_job)) g_aa_req = g_req.id;
+    g_auto_req = g_req.id;
+    logf_("request %u: Install was pressed in the car", g_req.id);
+}
 
 /* ---- package ------------------------------------------------------------------------------------------------ */
 static int valid_rel_path(const char *p) {
@@ -675,8 +757,11 @@ static unsigned long backup_stamp(const char *app) {      /* unique: time, bumpe
     return s > newest ? s : newest + 1;
 }
 
-/* move the current app folder (if any) into backup/; returns stamp or 0 (no current folder), -1 on error */
-static long backup_current(const char *app, const char *cur) {
+/* move the current app folder (if any) into backup/; *out = its stamp or 0 (no current folder); -1 on error.
+ * The stamp is unsigned and never goes through a signed long: the head unit's clock may say 2066 (time() > 2^31),
+ * and a 32-bit long turned a backup that worked into "backup failed" after the folder had already moved. */
+static int backup_current(const char *app, const char *cur, unsigned long *out) {
+    *out = 0;
     if (!exists(cur)) return 0;
     char bdir[200], dst[220];
     snprintf(bdir, sizeof bdir, "%s/backup", g_data);
@@ -685,13 +770,14 @@ static long backup_current(const char *app, const char *cur) {
     backup_dir(dst, sizeof dst, app, stamp);
     if (move_tree(cur, dst) != 0) return -1;
     logf_("backup %s -> %s", cur, dst);
-    return (long)stamp;
+    *out = stamp;
+    return 0;
 }
 
-static void restore_backup(const char *app, const char *cur, long stamp) {
-    if (stamp <= 0) return;
+static void restore_backup(const char *app, const char *cur, unsigned long stamp) {
+    if (!stamp) return;
     char src[220];
-    backup_dir(src, sizeof src, app, (unsigned long)stamp);
+    backup_dir(src, sizeof src, app, stamp);
     rm_tree(cur);
     if (move_tree(src, cur) == 0) logf_("restored %s from %s", cur, src);
     else logf_("RESTORE FAILED %s from %s", cur, src);
@@ -709,6 +795,31 @@ static int verify_installed(const char *cur, const Pkg *pkg) {
         }
     }
     return 0;
+}
+
+/* An update must not reset the app: files the app made itself next to its own (NetLink's setup.conf with the chosen
+ * internet path and hotspot, netlink.conf, gateway-ip.txt, ...) are not in the package. Copy every top-level file of
+ * the backed-up folder that the new package does not ship into the new folder (package files always win). */
+static void keep_app_files(const char *app, unsigned long stamp, const char *cur, const Pkg *pkg) {
+    if (!stamp) return;
+    char old[200];
+    backup_dir(old, sizeof old, app, stamp);
+    DIR *d = opendir(old);
+    if (!d) return;
+    void *ent;
+    while ((ent = readdir(d))) {
+        const char *name = qm_dirent_name(ent);
+        if (name[0] == '.') continue;
+        char s[256], t[256];
+        snprintf(s, sizeof s, "%s/%s", old, name);
+        if (is_dir(s)) continue;
+        unsigned i;
+        for (i = 0; i < pkg->count && strcmp(pkg->e[i].path, name); i++) {}
+        if (i < pkg->count) continue;
+        snprintf(t, sizeof t, "%s/%s", cur, name);
+        logf_("keep %s: %s", app, copy_tree(s, t) == 0 ? name : "copy failed");
+    }
+    closedir(d);
 }
 
 static int do_install(char *msg, size_t msgn) {
@@ -736,8 +847,8 @@ static int do_install(char *msg, size_t msgn) {
         }
     }
     if (mkdirs(g_plugins) != 0) { rm_tree(stage); snprintf(msg, msgn, "no plugins folder"); return -1; }
-    long stamp = backup_current(g_pkg.name, cur);
-    if (stamp < 0) { rm_tree(stage); snprintf(msg, msgn, "backup failed, nothing changed"); return -1; }
+    unsigned long stamp;
+    if (backup_current(g_pkg.name, cur, &stamp) != 0) { rm_tree(stage); snprintf(msg, msgn, "backup failed, nothing changed"); return -1; }
     if (move_tree(stage, cur) != 0 || verify_installed(cur, &g_pkg) != 0) {
         restore_backup(g_pkg.name, cur, stamp);
         if (!stamp) rm_tree(cur);
@@ -745,21 +856,25 @@ static int do_install(char *msg, size_t msgn) {
         snprintf(msg, msgn, "install failed, previous version kept");
         return -1;
     }
+    keep_app_files(g_pkg.name, stamp, cur, &g_pkg);
     backup_prune(g_pkg.name);
     unlink(pkgpath);
     snprintf(msg, msgn, "Installed %s %s - restart iDrive", g_pkg.name, g_pkg.version);
     return 0;
 }
 
-static int do_remove(char *msg, size_t msgn) {
+/* the app's folder moves to backup/ (ROLLBACK brings it back) */
+static int remove_app(const char *app, char *msg, size_t msgn) {
     char cur[200];
-    pathf(cur, sizeof cur, g_plugins, g_req.app);
-    long stamp = backup_current(g_req.app, cur);
-    if (stamp <= 0) { snprintf(msg, msgn, "remove failed"); return -1; }
-    backup_prune(g_req.app);
-    snprintf(msg, msgn, "Removed %s (kept as backup) - restart iDrive", g_req.app);
+    pathf(cur, sizeof cur, g_plugins, app);
+    unsigned long stamp;
+    if (backup_current(app, cur, &stamp) != 0 || !stamp) { snprintf(msg, msgn, "remove failed"); return -1; }
+    backup_prune(app);
+    snprintf(msg, msgn, "Removed %s (kept as backup) - restart iDrive", app);
     return 0;
 }
+
+static int do_remove(char *msg, size_t msgn) { return remove_app(g_req.app, msg, msgn); }
 
 static int do_rollback(char *msg, size_t msgn) {
     char cur[200], src[220];
@@ -767,8 +882,8 @@ static int do_rollback(char *msg, size_t msgn) {
     if (!stamp) { snprintf(msg, msgn, "no backup"); return -1; }
     backup_dir(src, sizeof src, g_req.app, stamp);
     pathf(cur, sizeof cur, g_plugins, g_req.app);
-    long moved = backup_current(g_req.app, cur);      /* the current version becomes a (newer) backup */
-    if (moved < 0) { snprintf(msg, msgn, "rollback failed, nothing changed"); return -1; }
+    unsigned long moved;                              /* the current version becomes a (newer) backup */
+    if (backup_current(g_req.app, cur, &moved) != 0) { snprintf(msg, msgn, "rollback failed, nothing changed"); return -1; }
     if (move_tree(src, cur) != 0) {
         restore_backup(g_req.app, cur, moved);
         snprintf(msg, msgn, "rollback failed, current version kept");
@@ -782,6 +897,7 @@ static int do_rollback(char *msg, size_t msgn) {
 static void request_decide(unsigned id, int approve) {
     if (!request_busy() || g_req.id != id) { logf_("screen: %s %u ignored (no such pending request)", approve ? "approve" : "deny", id); return; }
     if (!approve) {
+        if (g_req.kind == REQ_QUEUE) g_nok = 0;
         g_req.state = ST_DENIED;
         snprintf(g_req.msg, sizeof g_req.msg, "denied on the iDrive screen");
         set_result("Denied: %s", g_req.line1);
@@ -809,8 +925,22 @@ static void request_decide(unsigned id, int approve) {
     case REQ_REMOVE: rc = do_remove(g_req.msg, sizeof g_req.msg); break;
     case REQ_ROLLBACK: rc = do_rollback(g_req.msg, sizeof g_req.msg); break;
     case REQ_NBTF: rc = nbtf_install(g_req.msg, sizeof g_req.msg); g_xfer.active = 0; break;
+    case REQ_QUEUE: {                              /* msg = "keep 0 2 3": the ticked rows, for the client */
+        size_t mn = (size_t)snprintf(g_req.msg, sizeof g_req.msg, "keep");
+        g_nok = 0;
+        for (int i = 0; i < g_nq; i++)
+            if (g_q[i].keep) {
+                g_ok[g_nok++] = g_q[i];
+                if (mn < sizeof g_req.msg) mn += (size_t)snprintf(g_req.msg + mn, sizeof g_req.msg - mn, " %d", i);
+            }
+        g_ok_until = mono_s() + QUEUE_OK_S;
+        memcpy(g_ok_client, g_req.client, 8);
+        g_req.state = ST_DONE;
+        set_result("Queue approved: %d of %d", g_nok, g_nq);
+        return;
+    }
     case REQ_RESTART:
-        g_restart_at = (long)time(0) + 3;          /* the client's next STATUS still gets this answer */
+        g_restart_at = mono_s() + 3;          /* the client's next STATUS still gets this answer */
         snprintf(g_req.msg, sizeof g_req.msg, "Restarting the head unit");
         break;
     }
@@ -864,7 +994,7 @@ static void respond_text(const Pkt *p, uint8_t status, const char *text, const u
 }
 
 static void handle_pair_req(const Pkt *p) {
-    long now = (long)time(0);
+    long now = mono_s();
     if (p->len < 32) { respond_text(p, NDK_BAD_REQUEST, "short", 0, 0, 0); return; }
     if (g_pair.used && !memcmp(g_pair.id, p->client, 8) && !memcmp(g_pair.cpub, p->payload, 32) &&
         request_busy() && g_req.id == g_pair.req) {
@@ -932,7 +1062,7 @@ static void handle_pair_poll(const Pkt *p, const uint8_t *raw, unsigned n) {
 static void info_text(char *out, size_t cap) {
     size_t n = (size_t)snprintf(out, cap, "deck %s\n", DECK_VERSION);
     if (cloud_online()) n += (size_t)snprintf(out + n, cap - n, "feature internet\n");   /* nbtapp.ini requires= */
-    n += (size_t)snprintf(out + n, cap - n, "can restart\ncan nbtf\n");   /* RESTART op, NDKNBT1 packages */
+    n += (size_t)snprintf(out + n, cap - n, "can restart\ncan nbtf\ncan queue\ncan catalog\n");   /* RESTART, NDKNBT1, QUEUE, CATALOG */
     n += nbtf_info(out + n, cap - n);
     /* The reply is one packet (NDK_MAX_PAYLOAD) and the folder may hold many stock plugins besides ours: apps with
      * an nbtapp.ini (ours, what the website's requires= checks) go first, the rest after them while there is room */
@@ -1162,12 +1292,12 @@ static long g_snap_at;                             /* when diag.sh was last star
 static void diag_snapshot(const char *dir) {      /* /bin/sh Diag/diag.sh DIR, detached, output only into DIR */
     char sh[220];
     snprintf(sh, sizeof sh, "%s/Diag/diag.sh", g_plugins);
-    if (!exists(sh) || (g_snap_at && time(0) - g_snap_at < 20)) return;
-    g_snap_at = time(0);
+    if (!exists(sh) || (g_snap_at && mono_s() - g_snap_at < 20)) return;
+    g_snap_at = mono_s();
     mkdirs(dir);
     char a0[] = "sh", *argv[] = {a0, sh, (char *)dir, 0};
-    char e0[] = "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin";
-    char e1[] = "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/opt/conn/lib";
+    char e0[] = PROG_PATH;
+    char e1[] = PROG_LIBS;
     char *envp[] = {e0, e1, 0};
 #ifdef QNX_TARGET
     int nullfd = open("/dev/null", O_RDWR);
@@ -1270,8 +1400,8 @@ static int nbt_parse(const char *path, NbtPkg *pk, char *err, size_t errn) {
 
 /* run argv[0] with stdin from in_path (or /dev/null), stdout+stderr into out_path; exit status, -1 not run/killed */
 static int run_prog(char *const argv[], const char *in_path, const char *out_path, int timeout_s) {
-    char e0[] = "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin";
-    char e1[] = "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib:/opt/conn/lib";
+    char e0[] = PROG_PATH;
+    char e1[] = PROG_LIBS;
     char *envp[] = {e0, e1, 0};
     int in = open(in_path ? in_path : "/dev/null", O_RDONLY);
     int out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1458,14 +1588,24 @@ static size_t nbtf_info(char *out, size_t cap) {
     return n;
 }
 
-static void restart_now(void) {                    /* detached /bin/sh -c restart_cmd; this process may end with it */
+static int restart_now(void) {                     /* detached /bin/sh -c restart_cmd; this process may end with it */
     char a0[] = "/bin/sh", a1[] = "-c", out[220];
+    char hook[200];                                /* emulator: tools/emu.py puts an HMI-only restart here */
+    snprintf(hook, sizeof hook, "%s/restart.sh", g_data);
+    int hf = open(hook, O_RDONLY);
+    if (hf >= 0) { close(hf); snprintf(g_restart_cmd, sizeof g_restart_cmd, "sh %s", hook); }
     char *argv[] = {a0, a1, g_restart_cmd, 0};
     set_result("Restarting the head unit");
     write_screen();
     snprintf(out, sizeof out, "%s/restart.txt", g_data);
     int rc = run_prog(argv, 0, out, 30);
     logf_("restart: '%s' rc %d", g_restart_cmd, rc);
+    if (rc != 0) {                                  /* still here and it failed: say so instead of "Restarting" */
+        char why[100];
+        last_line(out, why, sizeof why);
+        set_result("Restart FAILED (rc %d): %s", rc, why[0] ? why : "no output");
+    }
+    return rc;
 }
 
 static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
@@ -1485,7 +1625,7 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
     if (p->seq <= s->last_seq) { respond_text(p, NDK_REPLAY, "old sequence number", 0, 0, 0); return; }
     s->last_seq = p->seq;
     s->last_resp_len = 0;
-    g_last_activity = (long)time(0);
+    g_last_activity = mono_s();
     const uint8_t *k = c->key, *nn = s->nonce;
     char text[NDK_MAX_PAYLOAD];
     char name[33];
@@ -1562,6 +1702,8 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
                      g_nbt.kind == 2 && exists(rec) ? ", already there" : "");
             snprintf(g_req.line3, sizeof g_req.line3, "from %s", c->name);
             logf_("request %u: %s %s", id, g_req.line1, g_req.line2);
+            queue_match();
+            aa_match(c);
             uint8_t idb[4];
             put32(idb, id);
             respond(p, NDK_OK, idb, 4, k, nn, s);
@@ -1576,11 +1718,13 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         unsigned id = request_new(REQ_INSTALL, p->client, g_pkg.name);
         char cur[200];
         pathf(cur, sizeof cur, g_plugins, g_pkg.name);
-        snprintf(g_req.line1, sizeof g_req.line1, "%s %s", exists(cur) ? "Update" : "Install", g_pkg.name);
-        snprintf(g_req.line2, sizeof g_req.line2, "v%.12s, %u KB, %u files", g_pkg.version,
-                 (unsigned)((size + 1023) / 1024), g_pkg.count);
+        snprintf(g_req.line1, sizeof g_req.line1, "%s %s %s", exists(cur) ? "Update" : "Install", g_pkg.name,
+                 g_pkg.version);                   /* the whole version: "0.2.0-alpha.1" did not fit line 2 */
+        snprintf(g_req.line2, sizeof g_req.line2, "%u KB, %u files", (unsigned)((size + 1023) / 1024), g_pkg.count);
         snprintf(g_req.line3, sizeof g_req.line3, "from %s", c->name);
         logf_("request %u: %s %s", id, g_req.line1, g_req.line2);
+        queue_match();
+        aa_match(c);
         uint8_t idb[4];
         put32(idb, id);
         respond(p, NDK_OK, idb, 4, k, nn, s);
@@ -1612,9 +1756,67 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         snprintf(g_req.line2, sizeof g_req.line2, "from %s", c->name);
         snprintf(g_req.line3, sizeof g_req.line3, "%s", p->type == NDK_REMOVE ? "(kept as backup)" : "");
         logf_("request %u: %s %s", id, g_req.line1, g_req.line2);
+        queue_match();
         uint8_t idb[4];
         put32(idb, id);
         respond(p, NDK_OK, idb, 4, k, nn, s);
+        return;
+    }
+    case NDK_QUEUE: {                              /* lines "op name [title]" -> request id; STATUS: "keep i j ..." */
+        if (request_busy()) { respond_text(p, NDK_BUSY, "another request is waiting on the screen", k, nn, s); return; }
+        size_t tl = p->len < sizeof text - 1 ? p->len : sizeof text - 1;   /* printable ASCII and newlines only */
+        for (size_t i = 0; i < tl; i++) text[i] = p->payload[i] == '\n' || (p->payload[i] >= 32 && p->payload[i] < 127) ? (char)p->payload[i] : '?';
+        text[tl] = 0;
+        int nq = 0;
+        QItem q[QUEUE_MAX];
+        for (char *line = text, *next; line && *line; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            char op[16] = "", nm[40] = "";
+            const char *w = line;                    /* "op name [title]": two words, the rest is the title */
+            size_t oj = 0, nj = 0;
+            while (*w == ' ') w++;
+            while (*w && *w != ' ' && oj + 1 < sizeof op) op[oj++] = *w++;
+            while (*w && *w != ' ') w++;
+            while (*w == ' ') w++;
+            while (*w && *w != ' ' && nj + 1 < sizeof nm) nm[nj++] = *w++;
+            if (*w && *w != ' ') nm[0] = 0;          /* name too long: refused below */
+            while (*w == ' ') w++;
+            op[oj] = nm[nj] = 0;
+            if (!oj) continue;
+            int used = (int)(w - line);
+            if (nq == QUEUE_MAX) { respond_text(p, NDK_TOO_BIG, "at most 8 actions", k, nn, s); return; }
+            if ((strcmp(op, "install") && strcmp(op, "update") && strcmp(op, "remove") && strcmp(op, "rollback"))
+                || strlen(nm) > 32 || !valid_app_name(nm)) { respond_text(p, NDK_BAD_REQUEST, "bad action", k, nn, s); return; }
+            memset(&q[nq], 0, sizeof q[nq]);
+            snprintf(q[nq].op, sizeof q[nq].op, "%s", op);
+            snprintf(q[nq].name, sizeof q[nq].name, "%s", nm);
+            snprintf(q[nq].title, sizeof q[nq].title, "%s", used && line[used] ? line + used : nm);
+            q[nq].keep = 1;
+            nq++;
+        }
+        if (!nq) { respond_text(p, NDK_BAD_REQUEST, "empty queue", k, nn, s); return; }
+        memcpy(g_q, q, sizeof q[0] * (size_t)nq);
+        g_nq = nq;
+        unsigned id = request_new(REQ_QUEUE, p->client, 0);
+        snprintf(g_req.line1, sizeof g_req.line1, "%d action%s from %.16s", nq, nq == 1 ? "" : "s", c->name);
+        snprintf(g_req.line2, sizeof g_req.line2, "Review queue: untick any");
+        snprintf(g_req.line3, sizeof g_req.line3, "Approve runs the ticked ones");
+        logf_("request %u: queue of %d from %s", id, nq, c->name);
+        uint8_t idb[4];
+        put32(idb, id);
+        respond(p, NDK_OK, idb, 4, k, nn, s);
+        return;
+    }
+    case NDK_CATALOG: {                            /* the account's catalog for the Add apps screen, in chunks */
+        if (p->len < 8) { respond_text(p, NDK_BAD_REQUEST, "short", k, nn, s); return; }
+        int r = aa_ctl_catalog(&g_aa, le32(p->payload), le32(p->payload + 4), p->payload + 8, p->len - 8);
+        if (r < 0) { respond_text(p, NDK_BAD_REQUEST, "catalog chunk", k, nn, s); return; }
+        if (r == 1 && g_aa_job[0] && !g_aa_req && strstr(g_aa.cat, "error\t")) {   /* the account could not start it */
+            g_aa_job[0] = 0;
+            g_aa.progress = -1;
+        }
+        respond_text(p, NDK_OK, r ? "catalog shown" : "more", k, nn, s);
         return;
     }
     case NDK_RESTART: {
@@ -1898,13 +2100,15 @@ static void cloud_start(void) {
         cloud_fail("connect");
         return;
     }
-    long pair_left = g_pair_until - (long)time(0);
+    long pair_left = g_pair_until - mono_s();
     if (pair_left < 0) pair_left = 0;
     g_cl.sent_pair = pair_left > 0;
+    snprintf(g_cl.sent_want, sizeof g_cl.sent_want, "%s", g_aa.want);   /* "catalog" | "install ID": letters, no CR LF */
     int h = snprintf(g_cl.req, 512, "POST /v1/hu/sync HTTP/1.0\r\nHost: %s\r\nUser-Agent: nbtdeck/" DECK_VERSION
-                     "\r\nX-Box: %s\r\nX-Box-Key: %s\r\nX-Deck: " DECK_VERSION "\r\nX-Pair: %ld\r\n"
+                     "\r\nX-Box: %s\r\nX-Box-Key: %s\r\nX-Deck: " DECK_VERSION "\r\nX-Pair: %ld\r\n%s%s%s"
                      "Content-Type: application/octet-stream\r\nContent-Length: %u\r\n\r\n",
-                     g_cl.host, g_cl.box, g_cl.key, pair_left, g_cl.outn);
+                     g_cl.host, g_cl.box, g_cl.key, pair_left, g_cl.sent_want[0] ? "X-Want: " : "", g_cl.sent_want,
+                     g_cl.sent_want[0] ? "\r\n" : "", g_cl.outn);
     memcpy(g_cl.req + h, g_cl.out, g_cl.outn);    /* responses made while this sync runs go with the next one */
     g_cl.reqn = (unsigned)h + g_cl.outn;
     g_cl.reqhdr = (unsigned)h;
@@ -1933,6 +2137,9 @@ static void cloud_reply(void) {
     if (!cloud_online()) logf_("cloud: online via %s", g_cl.stacks[g_cl.stack][0] ? g_cl.stacks[g_cl.stack] : "default stack");
     g_cl.fails = 0;
     g_cl.online_until_ms = now_ms() + 120000;
+    if (g_cl.sent_want[0] && !strcmp(g_cl.sent_want, g_aa.want)) g_aa.want[0] = 0;   /* the server has it */
+    if (g_cl.sent_want[0] && strstr(g_cl.resp, "\r\nX-Owner: 0"))   /* no account: Add apps offers Connect */
+        aa_ctl_no_owner(&g_aa);
     char *lk = strstr(g_cl.resp, "\r\nX-Link: ");
     char code8[12] = "";
     if (lk && g_cl.sent_pair && take_chars(lk + 10, code8, 8, 1))
@@ -1970,7 +2177,8 @@ static void cloud_step(short revents) {
     }
     /* "Pair new device" pressed while a long-poll waits: start over so the website code shows at once (the server
        has the whole body already - we are past sending) */
-    if (g_cl.st == CL_RECV && g_cl.respn == 0 && !g_cl.sent_pair && g_pair_until > (long)time(0)) {
+    int new_want = g_aa.want[0] && strcmp(g_aa.want, g_cl.sent_want);   /* Add apps asked for something: same */
+    if (g_cl.st == CL_RECV && g_cl.respn == 0 && ((!g_cl.sent_pair && g_pair_until > mono_s()) || new_want)) {
         cloud_close();
         cloud_start();
         return;
@@ -2001,21 +2209,335 @@ static void cloud_step(short revents) {
     }
 }
 
+/* ---- Add apps screen (T42) -------------------------------------------------------------------------------- */
+/* start the renderer without waiting for it; it ends itself when the model says "quit" */
+static void aa_spawn(void) {
+    char exe[200], lib[220], out[200];
+    if (g_aa_renderer[0]) snprintf(exe, sizeof exe, "%s", g_aa_renderer);
+    else snprintf(exe, sizeof exe, "%s/Deck/addapps-qnx", g_plugins);
+    if (!strcmp(exe, "none")) return;
+    char e0[] = PROG_PATH;
+    char e1[] = PROG_LIBS;
+    char emu_lib[200];                    /* only the emulator has this wrapper: it shows the window there */
+    snprintf(emu_lib, sizeof emu_lib, "%s/_emu/sidecar-wrap.so", g_plugins);
+    const char *screen_lib = g_screen_lib[0] ? g_screen_lib : exists(emu_lib) ? emu_lib : "";
+    snprintf(lib, sizeof lib, "BDFS_SCREEN_LIB=%s", screen_lib);
+    char *envp[] = {e0, e1, screen_lib[0] ? lib : 0, 0};
+    char owner[16];
+    snprintf(owner, sizeof owner, "%d", (int)getpid());      /* the renderer gives the HMI back once we are gone */
+    char *argv[] = {exe, (char *)"--owner", owner, 0};
+    pathf(out, sizeof out, g_state, "addapps.log");
+    int in = open("/dev/null", O_RDONLY), fo = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (in < 0 || fo < 0) { if (in >= 0) close(in); if (fo >= 0) close(fo); return; }
+#ifdef QNX_TARGET
+    int fdmap[3] = {in, fo, fo};
+    struct qm_inheritance inh;
+    memset(&inh, 0, sizeof inh);
+    inh.flags = QM_SPAWN_SETSIGDEF | QM_SPAWN_SETSIGMASK;
+    inh.sigdefault[0] = inh.sigdefault[1] = ~0ul;
+    pid_t pid = spawn(exe, 3, fdmap, &inh, argv, envp);
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(in, 0); dup2(fo, 1); dup2(fo, 2);
+        execve(exe, argv, envp);
+        _exit(127);
+    }
+#endif
+    close(in);
+    close(fo);
+    g_aa_pid = pid > 0 ? (int)pid : 0;
+    logf_("add apps: renderer %s %s", exe, g_aa_pid ? "started" : "did not start");
+}
+
+/* the value of key= in an app's nbtapp.ini, "" when missing */
+static void app_ini(const char *app, const char *key, char *out, int cap) {
+    char p[256], text[1024];
+    size_t kl = strlen(key);
+    out[0] = 0;
+    snprintf(p, sizeof p, "%s/%s/nbtapp.ini", g_plugins, app);
+    if (read_small(p, text, sizeof text) <= 0) return;
+    for (char *l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : 0) {
+        if (strncmp(l, key, kl) || l[kl] != '=') continue;
+        int n = 0;
+        for (const char *v = l + kl + 1; *v && *v != '\n' && *v != '\r' && *v != '\t' && n < cap - 1; v++) out[n++] = *v;
+        out[n] = 0;
+        return;
+    }
+}
+
+/* Apps (the manager): the installed apps with an nbtapp.ini (ours and the community's own), for aa_ctl_local as
+ * "app <folder> <title> - <version>"; the summary and the latest version come from the account's catalog */
+static void aa_local_scan(void) {
+    static char lines[AA_LOCAL_CAP];
+    size_t n = 0;
+    DIR *d = opendir(g_plugins);
+    void *ent;
+    while (d && (ent = readdir(d)) && n + 120 < sizeof lines) {
+        const char *name = qm_dirent_name(ent);
+        char p[256], ver[40] = "", title[48];
+        if (name[0] == '.' || !valid_app_name(name)) continue;
+        snprintf(p, sizeof p, "%s/%s/nbtapp.ini", g_plugins, name);
+        if (access(p, F_OK) != 0) continue;
+        snprintf(p, sizeof p, "%s/%s/version.txt", g_plugins, name);
+        if (read_small(p, ver, sizeof ver) > 0) { char *nl = strchr(ver, '\n'); if (nl) *nl = 0; trim(ver); }
+        app_ini(name, "title", title, sizeof title);
+        if (!strcmp(name, "Deck")) snprintf(title, sizeof title, "App Installer");
+        n += (size_t)snprintf(lines + n, sizeof lines - n, "app\t%s\t%s\t-\t%s\n", name, title[0] ? title : name,
+                              ver[0] ? ver : "-");
+    }
+    if (d) closedir(d);
+    lines[n] = 0;
+    aa_ctl_local(&g_aa, lines);
+}
+
+/* Remove pressed twice on an installed app's card: the owner in the car is the consent; Deck and Apps stay */
+static void aa_remove(const char *app) {
+    char msg[120];
+    if (!valid_app_name(app) || !strcmp(app, "Deck") || !strcmp(app, "Apps")) return;
+    if (request_busy()) { snprintf(g_aa.error, sizeof g_aa.error, "Busy with another request, try again"); return; }
+    int r = remove_app(app, msg, sizeof msg);
+    logf_("apps: remove %s: %s", app, msg);
+    set_result("%s", msg);
+    g_aa.error[0] = 0;
+    g_aa.status[0] = 0;
+    if (r == 0) {
+        snprintf(g_aa.status, sizeof g_aa.status, "Removed %s. Restart iDrive (the last item) to finish", app);
+        if (!g_aa.restart) g_aa.restart = 1;
+        g_aa.progress = 100;
+    } else snprintf(g_aa.error, sizeof g_aa.error, "%s", msg);
+    aa_local_scan();
+    if (g_aa.sel >= aa_ctl_rows(&g_aa)) g_aa.sel = aa_ctl_rows(&g_aa) - 1;
+}
+
+/* the install Install asked for: transfer progress, then the request's end, shown on the screen */
+static void aa_job_step(long now) {
+    if (!g_aa_job[0]) return;
+    if (g_xfer.active) g_aa_job_seen = now;          /* the account is sending (this app or one it needs) */
+    if (g_xfer.active && g_xfer.size && !strcmp(g_xfer.name, g_aa_job)) {
+        g_aa.progress = (int)((uint64_t)g_xfer.high * 90u / g_xfer.size);
+        snprintf(g_aa.status, sizeof g_aa.status, "Downloading %s", g_aa_job);
+    } else if (g_xfer.active && g_aa_community[0]) snprintf(g_aa.status, sizeof g_aa.status, "Downloading %s", g_xfer.name);
+    else if (g_xfer.active) snprintf(g_aa.status, sizeof g_aa.status, "Getting %s first (needed)", g_xfer.name);
+    if (g_aa_req && g_req.id == g_aa_req && g_req.state != ST_PENDING) {
+        if (g_req.state == ST_DONE) {
+            g_aa.progress = 100;
+            snprintf(g_aa.status, sizeof g_aa.status, "Installed %s. Restart iDrive (the last item) when you are done",
+                     g_aa_community[0] ? g_req.app : g_aa_job);
+            snprintf(g_aa.want, sizeof g_aa.want, "catalog");    /* the installed version changed */
+            if (!g_aa.restart) g_aa.restart = 1;                  /* one restart for every install of this visit */
+        } else {
+            g_aa.progress = -1;
+            snprintf(g_aa.error, sizeof g_aa.error, "%s", g_req.msg);
+        }
+        int b[4], nb = aa_ctl_buttons(&g_aa, b);
+        g_aa.button = nb - 1;                        /* Back: a second press must not install it again */
+        g_aa_job[0] = 0;
+        g_aa_req = 0;
+        if (g_aa.mode == AA_MODE_APPS || g_aa.from_apps) aa_local_scan();
+    } else if (!g_aa_req && now - g_aa_job_seen > 180) {
+        g_aa.progress = -1;
+        snprintf(g_aa.error, sizeof g_aa.error, "No answer from your account (is the car online?)");
+        g_aa_job[0] = 0;
+        g_aa_community[0] = 0;
+    }
+}
+
+static void aa_nav_step(long now);
+static void aa_tap_orphan(void);
+
+/* the knob steps the plugin wrote to aa_ring since the last read */
+static void aa_ring_step(long now) {
+    char path[200], buf[24];
+    pathf(path, sizeof path, g_state, "aa_ring");
+    if (!g_aa.open || read_small(path, buf, sizeof buf) <= 0) return;
+    int row = (int)strtol(buf, 0, 10), step = g_aa_ring < 0 ? 0 : row - g_aa_ring;
+    g_aa_ring = row;
+    if (step) {
+        snprintf(buf, sizeof buf, "ring %d", step);
+        aa_ctl_command(&g_aa, buf, now);
+    }
+}
+
+/* every loop turn: the ring file, the job, the renderer process, the model file when it changed */
+static void aa_tick(void) {
+    static char last[AA_CAT_CAP + 512], model[AA_CAT_CAP + 512];
+    long now = mono_s();
+    aa_ring_step(now);
+    if (g_aa_pid > 0) aa_tap_orphan();
+    aa_job_step(now);
+    aa_nav_step(now);
+#ifdef QNX_TARGET
+    if (g_aa_pid > 0 && waitpid(g_aa_pid, 0, QM_WNOHANG) == g_aa_pid) g_aa_pid = 0;
+#else
+    if (g_aa_pid > 0 && waitpid(g_aa_pid, 0, WNOHANG) == g_aa_pid) g_aa_pid = 0;
+#endif
+    int n = aa_ctl_model(&g_aa, model, sizeof model);
+    if (strcmp(model, last)) {
+        write_atomic(g_aa_model, model, (size_t)n < sizeof model ? (size_t)n : sizeof model - 1, 0644);
+        memcpy(last, model, sizeof last);
+        if (g_aa.restart == 2) {                     /* the screen shows "Restarting" first; normally we end here */
+            if (restart_now() != 0) {
+                g_aa.restart = 1;
+                snprintf(g_aa.error, sizeof g_aa.error, "%s", g_last_result);
+            } else {                                 /* only the HMI restarted (we live on): the screen is gone */
+                g_aa.restart = 0;
+                g_aa.status[0] = 0;
+                aa_ctl_command(&g_aa, "close", now);
+            }
+            return;
+        }
+    }
+    if (g_aa.open && !g_aa_pid && now >= g_aa_respawn_at) {   /* the model is written first: no stale "quit" */
+        g_aa_respawn_at = now + 5;
+        aa_spawn();
+    }
+}
+
+/* the app screens' wishes and the HMI side: the first tile's action, the web code on the Connect card, a request
+ * that needs Approve (the window steps aside for the main screen), Remove, and aa_nav for the plugins
+ * ("list" | "card" | "card2" by depth, "main", "open:APP", "closed": their HMI state follows, so the Back key works as
+ * everywhere in iDrive; the Apps plugin opens APP and takes "main" as the App Installer's screen) */
+static void aa_nav_step(long now) {
+    static char last_nav[48] = "";
+    char open_nav[48];
+    char path[200];
+    const char *nav;
+    g_aa.online = cloud_online();
+    if (g_aa.action == AA_ACT_PAIR) {
+        g_pair_until = now + PAIR_WINDOW_S;
+        set_result("Pairing open for 2 minutes");
+    }
+    if (g_aa.open && request_busy() && g_req.id != g_auto_req) {   /* Approve / Deny live on the main screen */
+        logf_("add apps: request %u needs Approve, to the main screen", g_req.id);
+        aa_ctl_command(&g_aa, "close", now);
+        g_aa.action = AA_ACT_SETTINGS;
+    }
+    g_aa.code[0] = 0;
+    g_aa.code_s = 0;
+    if (g_cl.link[0] && g_pair_until > now) {
+        snprintf(g_aa.code, sizeof g_aa.code, "%.4s-%.4s", g_cl.link, g_cl.link + 4);
+        g_aa.code_s = (int)(g_pair_until - now);
+    }
+    if (g_aa.action == AA_ACT_REMOVE) aa_remove(g_aa.target);
+    snprintf(open_nav, sizeof open_nav, "open:%s", g_aa.target);
+    int level = g_aa.open ? aa_ctl_level(&g_aa) : 0;
+    nav = g_aa.action == AA_ACT_SETTINGS ? "main" : g_aa.action == AA_ACT_OPEN ? open_nav
+          : level >= 2 ? "card2" : level ? "card" : "list";
+    if (!g_aa.open && g_aa.action == AA_ACT_NONE)   /* "main" / "open:" are kept until the next window: a plugin
+                                                    * polling every 250 ms must not miss them; else "closed" tells a
+                                                    * plugin whose window someone else closed to open it again */
+        nav = !strcmp(last_nav, "main") || !strncmp(last_nav, "open:", 5) ? last_nav : "closed";
+    g_aa.action = AA_ACT_NONE;
+    if (!strcmp(nav, last_nav)) return;
+    snprintf(last_nav, sizeof last_nav, "%s", nav);
+    pathf(path, sizeof path, g_state, "aa_nav");
+    write_atomic(path, nav, strlen(nav), 0644);
+}
+
+/* A press right after a touch on the window: what the finger touched (the renderer's aa_tap), as a command;
+ * "" = a knob press. The HMI's own press from a touch knows the row of its hidden list but not the tile. */
+static void aa_tap_take(char *cmd, size_t n) {
+    char path[200], buf[64];
+    cmd[0] = 0;
+    pathf(path, sizeof path, g_state, "aa_tap");
+    for (int tries = 0; tries < 2; tries++) {
+        if (read_small(path, buf, sizeof buf) > 0) {
+            char *end;
+            unsigned seq = (unsigned)strtol(buf, &end, 10);
+            long at = strtol(end, &end, 10), age = (long)time(0) - at;
+            if (seq != g_aa_tap_seen && age >= 0 && age <= 1) {
+                g_aa_tap_seen = seq;
+                while (*end == ' ') end++;
+                snprintf(cmd, n, "%s", end);
+                trim(cmd);
+                return;
+            }
+        }
+        usleep(60000);                               /* the renderer polls the touch every 20 ms */
+    }
+}
+
+static void aa_command(const char *cmd);
+
+/* A touch the HMI sends no press for (the header: tabs, the gear, Back sit above its hidden list): once a fresh
+ * aa_tap has waited 600 ms without a press taking it, it acts as one; the HMI's own late press is then dropped. */
+static void aa_tap_orphan(void) {
+    static unsigned seen;
+    static long seen_ms;
+    char path[200], buf[64];
+    pathf(path, sizeof path, g_state, "aa_tap");
+    if (!g_aa.open || read_small(path, buf, sizeof buf) <= 0) return;
+    char *end;
+    unsigned seq = (unsigned)strtol(buf, &end, 10);
+    long age = (long)time(0) - strtol(end, &end, 10);
+    if (seq == g_aa_tap_seen || age < 0 || age > 1) return;
+    if (seq != seen) { seen = seq; seen_ms = now_ms(); return; }
+    if (now_ms() - seen_ms < 600) return;
+    while (*end == ' ') end++;
+    if (!strncmp(end, "none", 4)) { g_aa_tap_seen = seq; return; }
+    logf_("add apps: touch without a press: %s", end);
+    aa_command("press");                             /* aa_tap_take finds this tap and uses it */
+    g_aa_orphan_ms = now_ms();
+}
+
+/* "aa open [apps] | close | back | press" from the Deck screen and the Apps screen */
+static void aa_command(const char *cmd) {
+    long now = mono_s();
+    char before[48], tap[32];
+    snprintf(before, sizeof before, "%s", g_aa.want);
+    int opening = !strcmp(cmd, "open") || !strcmp(cmd, "open apps");
+    if (!opening) aa_ring_step(now);                 /* the last notches first: a quick turn + press hits the right tile */
+    if (!strcmp(cmd, "press") && g_aa_pid) {
+        aa_tap_take(tap, sizeof tap);
+        if (!strcmp(tap, "none")) return;            /* a touch beside every tile */
+        if (tap[0]) { logf_("add apps: press from a touch: %s", tap); cmd = tap; }
+        else if (now_ms() - g_aa_orphan_ms < 1500) return;   /* the HMI's late press for a touch already done */
+    }
+    if (opening) aa_local_scan();                   /* both: the store shows what is installed from the unit too */
+    if (opening) {
+        g_aa_ring = -1;
+        if (!g_aa_job[0]) { g_aa.error[0] = 0; g_aa.status[0] = 0; g_aa.progress = -1; }
+        if (g_cl.st == CL_OFF) snprintf(g_aa.error, sizeof g_aa.error, "This car is not online: no cloud_host in deck.conf");
+    }
+    aa_ctl_command(&g_aa, cmd, now);
+    if (!strncmp(g_aa.want, "install ", 8) && strcmp(before, g_aa.want) && valid_app_name(g_aa.want + 8)) {
+        snprintf(g_aa_job, sizeof g_aa_job, "%s", g_aa.want + 8);
+        snprintf(g_aa_community, sizeof g_aa_community, "%s", aa_ctl_community(g_aa_job) ? g_aa_job : "");
+        g_aa_req = 0;
+        g_aa_job_seen = now;
+        logf_("add apps: install %s asked for", g_aa_job);
+    } else if (!strncmp(g_aa.want, "install ", 8) && !valid_app_name(g_aa.want + 8)) g_aa.want[0] = 0;
+}
+
 /* ---- screen commands -------------------------------------------------------------------------------------- */
 static void poll_cmd(void) {
     char path[200], buf[128];
+    if (g_auto_req) {                             /* after COMMIT / REMOVE was answered: decide what the queue approved */
+        unsigned id = g_auto_req;
+        g_auto_req = 0;
+        request_decide(id, 1);
+    }
     pathf(path, sizeof path, g_state, "cmd");
     if (read_small(path, buf, sizeof buf) <= 0) return;
     if (unlink(path) != 0) write_atomic(path, "", 0, 0666);
     trim(buf);
     if (!buf[0]) return;
-    g_last_activity = (long)time(0);
+    g_last_activity = mono_s();
     logf_("screen: %s", buf);
     if (!strcmp(buf, "pair")) {
-        g_pair_until = (long)time(0) + PAIR_WINDOW_S;
+        g_pair_until = mono_s() + PAIR_WINDOW_S;
         set_result("Pairing open for 2 minutes");
     } else if (!strncmp(buf, "approve ", 8)) request_decide((unsigned)strtol(buf + 8, 0, 10), 1);
     else if (!strncmp(buf, "deny ", 5)) request_decide((unsigned)strtol(buf + 5, 0, 10), 0);
+    else if (!strncmp(buf, "qtoggle ", 8)) {      /* "qtoggle REQ ROW": tick / untick a row of the queue on the screen */
+        char *end;
+        unsigned id = (unsigned)strtol(buf + 8, &end, 10);
+        int row = (int)strtol(end, 0, 10);
+        if (request_busy() && g_req.kind == REQ_QUEUE && g_req.id == id && row >= 0 && row < g_nq) g_q[row].keep ^= 1;
+        else logf_("screen: qtoggle ignored");
+    }
+    else if (!strncmp(buf, "aa ", 3)) aa_command(buf + 3);
     else if (!strcmp(buf, "forget")) {
         g_nclients = 0;
         memset(g_sessions, 0, sizeof g_sessions);
@@ -2090,6 +2612,10 @@ static void conf_load(const char *path) {
             else if (!strcmp(k, "restart_cmd") && v[0]) snprintf(g_restart_cmd, sizeof g_restart_cmd, "%s", v);
             else if (!strcmp(k, "nbtf_root") && v[0] == '/') snprintf(g_nbtf_root, sizeof g_nbtf_root, "%s", v);
             else if (!strcmp(k, "mount_sda0")) g_mount_sda0 = (int)strtol(v, 0, 10);
+            else if (!strcmp(k, "aa_model") && v[0] == '/') snprintf(g_aa_model, sizeof g_aa_model, "%s", v);
+            else if (!strcmp(k, "aa_renderer") && v[0]) snprintf(g_aa_renderer, sizeof g_aa_renderer, "%s", v);
+            else if (!strcmp(k, "screen_lib") && v[0] == '/') snprintf(g_screen_lib, sizeof g_screen_lib, "%s", v);
+            else if (!strcmp(k, "addapps_view")) g_aa_list_layout = !strcmp(v, "list");
         }
         line = next;
     }
@@ -2141,11 +2667,13 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
     if (random_bytes(probe, 4) != 0) { logf_("no /dev/urandom - refusing to run"); return 1; }
     mkdirs(g_data);
     clients_load();
+    aa_ctl_init(&g_aa);
+    g_aa.list_layout = g_aa_list_layout;
     logf_("deck " DECK_VERSION " start: port %u, data %s, plugins %s, %d paired", g_port, g_data, g_plugins, g_nclients);
     udp_open_all();
     if (!g_nudp) { logf_("no UDP socket"); return 1; }
     cloud_init();
-    g_last_activity = (long)time(0);
+    g_last_activity = mono_s();
     write_screen();
     for (;;) {
         struct pollfd pfd[MAX_UDP + 1];
@@ -2165,7 +2693,8 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
         }
         cloud_step(cfd >= 0 && r > 0 ? pfd[g_nudp].revents : 0);
         poll_cmd();
-        long now = (long)time(0);
+        aa_tick();
+        long now = mono_s();
         if (g_restart_at && now >= g_restart_at) { g_restart_at = 0; restart_now(); }
         if (request_busy() && now - g_req.created > PENDING_TIMEOUT_S) {
             g_req.state = ST_DENIED;
@@ -2173,7 +2702,8 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
             set_result("Timed out: %s", g_req.line1);
         }
         write_screen();
-        if (g_idle_exit > 0 && now - g_last_activity > g_idle_exit && !request_busy() && g_pair_until <= now) {
+        if (g_idle_exit > 0 && now - g_last_activity > g_idle_exit && !request_busy() && g_pair_until <= now
+            && !g_aa.open && !g_aa_job[0]) {
             logf_("idle for %ld s - exit", g_idle_exit);
             pathf(path, sizeof path, g_state, "deck.pid");
             unlink(path);

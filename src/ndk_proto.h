@@ -23,12 +23,21 @@
  *   REMOVE name / ROLLBACK name: also confirmed on the screen. Package format: see deck.c (pkg_*), packer in the client.
  * RESTART (Deck >= 1.4.0) -> request id; after Approve on the screen STATUS says OK and ~3 s later the head unit
  *   restarts (restart_cmd in deck.conf, default "OnOffDSICommander appreset"). INFO then lists "can restart".
+ * QUEUE (Deck >= 1.5.0, INFO "can queue"): lines "install|update|remove|rollback NAME [title]" (<= 8) -> request id;
+ *   the screen lists them with a tick each, the user unticks what they do not want and presses Approve once. STATUS
+ *   then says OK "keep 0 2 ..." (the ticked rows); for the next 30 min those actions from the same client run without
+ *   a second Approve (each used up once). Deny -> DENIED, nothing approved.
  * NBTFoundry packages (Deck >= 1.4.0, INFO "can nbtf"): BEGIN/DATA/COMMIT of an NDKNBT1 package (see deck.c),
  *   installed by NBT Manager's own launcher after Approve; INFO lists "nbtf manager" and "nbtf app ID VERSION".
  * Hero pictures (read-only, Deck >= 1.3.0; the website shows the car's current "My Vehicle" picture to its owner):
  *   HEROES offset u32           -> total u32 | text from offset (<= 1024 bytes); the text has one line per hero:
  *                                  "brand theme CHASSIS sha256hex size"; offset 0 scans the HMI tree again
  *   HERO_READ offset u32 | "brand/theme/CHASSIS"  -> total u32 | bytes of that hero PNG from offset (<= 1024)
+ * Add apps (Deck >= 1.6.0, INFO "can catalog"; T42, D13): the car's own screen lists the paired account's catalog.
+ *   CATALOG offset u32 | total u32 | text (<= 1024 a chunk, total < 8 KB) -> OK. Text lines (TAB-separated):
+ *   "account LABEL", "app ID NAME SUMMARY INSTALLED|- LATEST", optionally "error TEXT". The car asks for it in the
+ *   online sync header "X-Want: catalog"; "X-Want: install ID" asks the account to install ID now: that one install
+ *   from a "web:" client within 10 min runs without a second Approve (Install was pressed in the car).
  */
 #ifndef NDK_PROTO_H
 #define NDK_PROTO_H
@@ -46,6 +55,8 @@ enum {
     NDK_REMOVE = 0x15, NDK_ROLLBACK = 0x16, NDK_UNPAIR = 0x17, NDK_HEROES = 0x18, NDK_HERO_READ = 0x19,
     NDK_LOGS = 0x1A, NDK_LOG_READ = 0x1B,  /* Diag logs (Deck >= 1.4.0, only while the Diag app is installed) */
     NDK_RESTART = 0x1C,                    /* Deck >= 1.4.0: ask on the screen, then restart the head unit */
+    NDK_QUEUE = 0x1D,                      /* Deck >= 1.5.0: a list of actions, ticked / unticked on the screen */
+    NDK_CATALOG = 0x1E,                    /* Deck >= 1.6.0: the account's catalog for the car's Add apps screen */
     NDK_RESPONSE = 0x80
 };
 

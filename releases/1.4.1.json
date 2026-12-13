@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.4.1",
+  "sha256": "e64d32517c5522104577de9172a1adf542a0f9a870d48a73f45f332eed06f349",
+  "bytes": 322766,
+  "files": 7,
+  "released": "2026-12-10",
+  "notes": [
+    "NBTFoundry apps and the head unit restart from the site; packages up to 32 MB"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

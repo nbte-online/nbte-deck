@@ -44,6 +44,7 @@ INFO, BEGIN, DATA, COMMIT, STATUS, REMOVE, ROLLBACK, UNPAIR = 0x10, 0x11, 0x12, 
 HEROES, HERO_READ = 0x18, 0x19                 # read-only hero pictures, Deck >= 1.3.0
 LOGS, LOG_READ = 0x1A, 0x1B                    # Diag logs, Deck >= 1.4.0 with the Diag app installed
 RESTART = 0x1C                                 # Deck >= 1.4.0 ("can restart" in INFO): asks, then restarts the unit
+QUEUE = 0x1D                                   # Deck >= 1.5.0 ("can queue"): one list ticked on the screen, one Approve
 OK, NOT_ALLOWED, BUSY, PENDING, DENIED, UNKNOWN_CLIENT = 0, 1, 2, 3, 4, 5
 BAD_NAME, TOO_BIG, BAD_REQUEST, BAD_PACKAGE, FAILED, BAD_MAC, REPLAY, NO_SESSION = 6, 7, 8, 9, 10, 11, 12, 13
 STATUS_NAMES = {0: "ok", 1: "not allowed", 2: "busy", 3: "pending", 4: "denied", 5: "not paired", 6: "bad name",

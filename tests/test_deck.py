@@ -307,6 +307,21 @@ class DeckTest(unittest.TestCase):
         self.assertIn("app TestApp 1.0", out)
         self.assertNotIn("gone TestApp", out)
 
+    def test_update_keeps_files_the_app_made(self):
+        # NetLink keeps the chosen internet path in setup.conf next to itself: an update must not reset it
+        self.pair()
+        rc, out = self.install(self.make_app("TestApp", "1.0"))
+        self.assertEqual(rc, 0, out)
+        own = os.path.join(self.plugins, "TestApp", "setup.conf")
+        with open(own, "w") as f:
+            f.write("path=esp-usb\n")
+        with open(os.path.join(self.plugins, "TestApp", "version.txt"), "w") as f:
+            f.write("edited")                                            # a file the package ships: the new one wins
+        rc, out = self.install(self.make_app("TestApp", "2.0", os.urandom(100)))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed_version("TestApp"), "2.0")
+        self.assertEqual(open(own).read(), "path=esp-usb\n")
+
     def test_info_lists_our_apps_first(self):
         # many stock plugin folders: INFO is one packet, our apps (nbtapp.ini) must not be the ones cut off
         for i in range(60):
@@ -537,6 +552,63 @@ class DeckTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertTrue(os.path.exists(mark), "approved: the restart command ran")
 
+    def test_queue_ticked_on_screen_then_runs_without_second_approve(self):
+        self.pair()
+        rc, out = self.client("info")
+        self.assertIn("can queue", out)
+        a1, b1 = self.make_app("Alpha", "1.0.0"), self.make_app("Beta", "1.0.0")
+        link = self.raw_session()
+        st, body = link.call(dc.QUEUE, b"install Alpha Alpha App\ninstall Beta\nremove Gone\n", tries=2)
+        self.assertEqual(st, dc.OK, body)
+        rid = self.screen.pending_id()
+        text = self.screen.text()
+        self.assertIn("q=3\n1|Install Alpha App\n1|Install Beta\n1|Remove Gone\n", text)
+        self.screen.cmd("qtoggle %d 1" % rid)                 # untick Beta
+        end = time.time() + 5
+        while "0|Install Beta" not in self.screen.text() and time.time() < end:
+            time.sleep(0.05)
+        self.assertIn("0|Install Beta", self.screen.text())
+        self.screen.cmd("approve %d" % rid)
+        end = time.time() + 5
+        while True:
+            st, body = link.call(dc.STATUS, struct.pack("<I", rid), tries=2)
+            if st != dc.PENDING or time.time() > end:
+                break
+            time.sleep(0.1)
+        self.assertEqual((st, body), (dc.OK, b"keep 0 2"))
+        rc, out = self.client("install", a1)                  # ticked: no second Approve on the screen
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed_version("Alpha"), "1.0.0")
+        t, res = self.screen.decide_later(False)              # unticked: asks again (denied here)
+        rc, out = self.client("install", b1)
+        t.join(5)
+        self.assertEqual(rc, 1, out)
+        self.assertIsNone(self.installed_version("Beta"))
+        self.assertIn("Install Beta", res["text"])
+
+    def test_queue_denied_approves_nothing(self):
+        self.pair()
+        a1 = self.make_app("Alpha", "1.0.0")
+        link = self.raw_session()
+        st, body = link.call(dc.QUEUE, b"install Alpha\n", tries=2)
+        self.assertEqual(st, dc.OK)
+        rid = self.screen.pending_id()
+        self.screen.cmd("deny %d" % rid)
+        end = time.time() + 5
+        while True:
+            st, body = link.call(dc.STATUS, struct.pack("<I", rid), tries=2)
+            if st != dc.PENDING or time.time() > end:
+                break
+            time.sleep(0.1)
+        self.assertEqual(st, dc.DENIED)
+        t, res = self.screen.decide_later(False)
+        rc, out = self.client("install", a1)
+        t.join(5)
+        self.assertEqual(rc, 1, out)
+        self.assertIsNone(self.installed_version("Alpha"))
+        st, body = self.raw_session().call(dc.QUEUE, b"explode Alpha\n", tries=2)   # new session after install
+        self.assertEqual(st, dc.BAD_REQUEST)
+
     def _fake_release(self, launcher, tamper=False):
         """an NBTRLS3-shaped release: header, manifest, signature bytes, the launcher first, one more component"""
         other = b"gui bytes"
@@ -666,6 +738,38 @@ class DeckTest(unittest.TestCase):
         rc, out = self.client("info")
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r"deck \d+\.\d+\.\d+")
+
+
+class AddAppsScreen(unittest.TestCase):
+    """the Add apps renderer's drawing (build/addapps_preview) and the generated icon table"""
+
+    MODEL = ("account\towner\napp\tDeck\tApp Installer\tapps\t1.6.0\t1.6.0\napp\tWeather\tWeather\tforecast\t-\t0.4.1\n"
+             "app\tzeta\tZeta\tsomeone else's\t1.0\t1.1\nview\tlist\nsel\t1\nbutton\t0\nprogress\t-1\nrestart\t1\n")
+
+    def draw(self, model):
+        """the PNG bytes of one model"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, "m.txt"), os.path.join(tmp, "o.png")
+            with open(src, "w") as f:
+                f.write(model)
+            subprocess.run([os.path.join(DECK, "build", "addapps_preview"), src, out], check=True)
+            with open(out, "rb") as f:
+                return f.read()
+
+    def test_grid_by_default_list_on_request(self):
+        grid, listed = self.draw(self.MODEL), self.draw(self.MODEL + "layout\tlist\n")
+        self.assertTrue(grid.startswith(b"\x89PNG") and listed.startswith(b"\x89PNG"))
+        self.assertNotEqual(grid, listed)
+        self.assertEqual(self.draw(self.MODEL + "layout\tgrid\n"), grid)
+
+    def test_icon_table_matches_the_site(self):
+        sys.path.insert(0, os.path.join(DECK, "tools"))
+        import gen_icons
+        with open(gen_icons.DEFAULT_JS, encoding="utf-8") as f:
+            apps = gen_icons.read_apps(f.read())
+        with open(os.path.join(DECK, "src", "aa_icons.h"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), gen_icons.render(apps + gen_icons.EXTRA),
+                             "src/aa_icons.h is stale: run python3 tools/gen_icons.py")
 
 
 if __name__ == "__main__":

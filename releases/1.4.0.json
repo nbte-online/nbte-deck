@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.4.0",
+  "sha256": "6c5e4496e8a0ce4e0fcb7e90a7f6521fc8bdfad2aec0a58e947b88c296494e6d",
+  "bytes": 308810,
+  "files": 7,
+  "released": "2026-12-10",
+  "notes": [
+    "Diag: lists and serves our apps' logs and a system snapshot to the nbte.online admin page, only while the Diag app is installed",
+    "INFO lists our apps first; the web pairing code is cleared after pairing"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

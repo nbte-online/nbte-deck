@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.4.2",
+  "sha256": "d8e660eca8601f4f695f2e7fe64c934a96554725fd71d8a4c3ade1121958f435",
+  "bytes": 322766,
+  "files": 7,
+  "released": "2026-12-10",
+  "notes": [
+    "Lists installed NBTFoundry apps (reads their record from the manager state folder)"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

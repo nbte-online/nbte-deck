@@ -16,12 +16,23 @@
 //                 version line (raDataModel 618)
 //   hmiState 670  status: lines 1 and 5..7 (raDataModel 611, 615..617)
 //   hmiState 660  how-to text (static labels)
+//   hmiState 690  queue (Deck >= 1.5.0): header (raDataModel 619, label 699), one button per action (700..707, raAction
+//                 620..627, text in raDataModel 630..637, "[x]" = ticked; pressing one sends "qtoggle REQ ROW"),
+//                 Approve ticked (628) / Cancel queue (629) = approve / deny of the queue request; the main screen's
+//                 Review queue button (687, hmiAction 607 -> 690) is shown only while a queue waits.
+//                 The daemon appends "q=N" and N rows "keep|text" to screen.txt after the 7 lines.
+//   hmiState 710  Add apps (Deck >= 1.6.0, T42): main screen button 688 (hmiAction 608). The daemon's renderer
+//                 (addapps-qnx) draws the screen over it; list 711 (raListModel 640, blank rows) is the knob only,
+//                 selectAction 642 and press (raAction 641). A card is hmiState 712 (list 713). Knob ring, open,
+//                 close, Back and the daemon's aa_nav are handled by nbte::DeckWindow (nbte_deck_window.hpp, the
+//                 same code the Apps plugin uses for its "aa open apps" window).
 // Log: /dev/shmem/deck-app.log
 #include "qnxmini.h"
 #include "bmw_pluginapp.hpp"
 #include "nbte_apps.hpp"
+#include "nbte_deck_window.hpp"
 
-#define DECK_APP_VERSION "1.2.2"
+#define DECK_APP_VERSION "1.6.1"
 
 namespace {
 
@@ -30,7 +41,11 @@ const unsigned kActPair = 601, kActApprove = 602, kActDeny = 603, kActForget = 6
 const unsigned kLineModel0 = 611, kLineCount = 7, kStatusModel = 618;
 const unsigned kMainLabel0 = 672, kFirstMainLine = 1, kMainLines = 3;   // labels of lines 2..4 on the main screen
 const unsigned kApproveButton = 681, kDenyButton = 682;
-const char* const kStateDir = "/dev/shmem/nbtdeck";
+const unsigned kReviewButton = 687, kQueueHeaderModel = 619, kQueueRowButton0 = 700, kQueueRowModel0 = 630;
+const unsigned kActQueueRow0 = 620, kActQueueApprove = 628, kActQueueCancel = 629, kQueueMax = 8;
+const unsigned kQueueApproveButton = 708, kQueueCancelButton = 709;
+const unsigned kAddAppsCard = 712, kEventMain = 60, kEventAaCard = 61, kEventAaList = 62;
+const unsigned kAddAppsState = 710, kRingModel = 640, kActAaPress = 641, kActAaSelect = 642;
 const char* const kLogPath = "/dev/shmem/deck-app.log";
 const unsigned kPollMs = 250;
 const unsigned kMaxPolls = 4 * 60 * 30;          // keep refreshing for 30 minutes after the screen was last focused
@@ -39,12 +54,10 @@ const char* const kStatusIdle = "App Installer " DECK_APP_VERSION;
 bmw::PluginApp* g_app;
 bmw::PluginApp* g_live;
 void* g_vtbl[2 + bmw::kVtblSlots];
-char g_server[256];
-char g_conf[256];
-char g_plugins[256];
 bool g_polling;
 unsigned g_polls;
-char g_shown[1024];
+char g_shown[2048];
+unsigned g_queueRows = 99;                       // rows shown on the queue screen (99 = not set up yet)
 unsigned g_shownId;                              // pending request id in the text on the screen now
 long g_forgetArmed;
 long g_statusUntil;
@@ -63,17 +76,7 @@ void alog(const char* fmt, ...) {
     if (fd >= 0) { write(fd, line, (size_t)n); close(fd); }
 }
 
-int readText(const char* path, char* buf, int cap) {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
-    int n = (int)read(fd, buf, (size_t)cap - 1);
-    close(fd);
-    if (n < 0) n = 0;
-    buf[n] = 0;
-    return n;
-}
-
-void statePath(char* dst, size_t n, const char* name) { snprintf(dst, n, "%s/%s", kStateDir, name); }
+void logLine(const char* line) { alog("aa %s", line); }
 
 void setStatus(bmw::PluginApp* app, const char* text, int seconds) {
     app->updateModel(kStatusModel, text);
@@ -111,41 +114,44 @@ void showText(bmw::PluginApp* app, const char* text) {
     }
     setVisible(app, kApproveButton, g_shownId != 0);
     setVisible(app, kDenyButton, g_shownId != 0);
-}
-
-bool findServer() {
-    static const char* const roots[] = {"/var/opt/hmi/data/ID5/Plugins", "/opt/hmi/ID5/data/rw/Plugins",
-                                        "/opt/hmi/ID5/data/ro/Plugins", "/fs/sda0/opt/hmi/ID5/data/rw/Plugins", 0};
-    for (int i = 0; roots[i]; i++) {
-        snprintf(g_server, sizeof g_server, "%s/Deck/deck-qnx", roots[i]);
-        if (access(g_server, F_OK) == 0) {
-            snprintf(g_conf, sizeof g_conf, "%s/Deck/deck.conf", roots[i]);
-            snprintf(g_plugins, sizeof g_plugins, "%s", roots[i]);   // apps go next to Deck itself
-            return true;
+    // queue rows after the 7 lines: "q=N" then "keep|text"
+    unsigned rows = 0;
+    if (g_shownId && !strncmp(p, "q=", 2)) {
+        unsigned n = (unsigned)strtol(p + 2, 0, 10);
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+        for (; rows < n && rows < kQueueMax && *p; rows++) {
+            char line[96];
+            size_t j = (size_t)snprintf(line, sizeof line, "%s ", *p == '1' ? "[x]" : "[  ]");
+            if (*p) p++;
+            if (*p == '|') p++;
+            while (*p && *p != '\n' && j + 1 < sizeof line) line[j++] = *p++;
+            while (*p && *p != '\n') p++;
+            if (*p == '\n') p++;
+            line[j] = 0;
+            app->updateModel(kQueueRowModel0 + rows, line);
         }
     }
-    g_server[0] = 0;
-    return false;
-}
-
-int serverPid() {                                // pid of a live daemon, 0 if none
-    char path[128], buf[32];
-    statePath(path, sizeof path, "deck.pid");
-    if (readText(path, buf, sizeof buf) <= 0) return 0;
-    int pid = (int)strtol(buf, 0, 10);
-    return pid > 0 && kill(pid, 0) == 0 ? pid : 0;
+    if (rows != g_queueRows) {
+        for (unsigned i = 0; i < kQueueMax; i++) setVisible(app, kQueueRowButton0 + i, i < rows);
+        setVisible(app, kReviewButton, rows != 0);
+        setVisible(app, kQueueApproveButton, rows != 0);
+        setVisible(app, kQueueCancelButton, rows != 0);
+        app->updateModel(kQueueHeaderModel, rows ? "Untick what should not run" : "No queue is waiting");
+        g_queueRows = rows;
+    }
 }
 
 void showStatus(bmw::PluginApp* app) {
-    char path[128], text[1024];
-    if (!g_server[0] && !findServer()) {
+    char path[128], text[2048];
+    if (!nbte::deckFind()) {
         showText(app, "id=0\n\ndeck-qnx missing\nReinstall Deck over SSH\n\n\n\n\n");
         return;
     }
     if (g_statusUntil && (long)time(0) > g_statusUntil) setStatus(app, kStatusIdle, 0);
-    if (!serverPid()) { showText(app, "id=0\n\nInstaller not running\nLeave and reopen this screen\n\n\n\n\n"); return; }
-    statePath(path, sizeof path, "screen.txt");
-    int n = readText(path, text, sizeof text);
+    if (!nbte::deckPid()) { showText(app, "id=0\n\nInstaller not running\nLeave and reopen this screen\n\n\n\n\n"); return; }
+    nbte::deckPath(path, sizeof path, "screen.txt");
+    int n = nbte::deckRead(path, text, sizeof text);
     showText(app, n > 0 ? text : "id=0\n\nStarting...\n\n\n\n\n\n");
     // paired (or the window ran out) before the 120 s: the daemon's line 1 no longer says "Pairing open"
     const char* l1 = n > 0 ? strchr(text, '\n') : 0;
@@ -158,10 +164,13 @@ PollRunnable g_poll;
 void* g_pollVtbl[5];
 void runnableNoop(void*) {}
 
+void aaNavPoll(bmw::PluginApp* app);
+
 void pollRun(void*) {
     bmw::PluginApp* app = g_live;
     if (!app) { g_polling = false; return; }
     showStatus(app);
+    aaNavPoll(app);
     if (++g_polls < kMaxPolls) app->post(reinterpret_cast<bmw::Runnable*>(&g_poll), kPollMs);
     else g_polling = false;
 }
@@ -179,46 +188,10 @@ void startPolling(bmw::PluginApp* app) {
     app->post(reinterpret_cast<bmw::Runnable*>(&g_poll), kPollMs);
 }
 
-// Start the daemon directly (no shell; system() fails inside HmiMain3D): stdio on /dev/null, own process group,
-// default signal dispositions and an empty mask, so it outlives the screen and ignores HMI's signal setup.
-int spawnServer() {
-    int nullfd = open("/dev/null", O_RDWR);
-    if (nullfd < 0) { alog("open /dev/null failed, errno %d", qm_errno); return -1; }
-    int fdmap[3] = {nullfd, nullfd, nullfd};
-    struct qm_inheritance inh;
-    memset(&inh, 0, sizeof inh);
-    inh.flags = QM_SPAWN_SETGROUP | QM_SPAWN_SETSIGDEF | QM_SPAWN_SETSIGMASK;
-    inh.pgroup = QM_SPAWN_NEWPGROUP;
-    inh.sigdefault[0] = inh.sigdefault[1] = ~0ul;
-    char arg0[] = "deck-qnx", arg1[] = "serve", arg2[] = "--conf", arg4[] = "--plugins";
-    char* argv[] = {arg0, arg1, arg2, g_conf, arg4, g_plugins, 0};
-    char env0[] = "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin";
-    char env1[] = "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib";
-    char* envp[] = {env0, env1, 0};
-    int pid = spawn(g_server, 3, fdmap, &inh, argv, envp);
-    int err = qm_errno;
-    close(nullfd);
-    alog("spawn(%s serve) -> %d", g_server, pid);
-    if (pid <= 0) alog("spawn errno %d", err);
-    return pid;
-}
-
-void ensureServer() {
-    if (!g_server[0] && !findServer()) return;
-    if (serverPid()) return;
-    mkdir(kStateDir, 0777);
-    spawnServer();
-}
+void ensureServer() { if (!nbte::deckEnsure()) alog("deck-qnx missing or spawn failed"); }
 
 bool sendCmd(const char* cmd) {
-    char path[128];
-    statePath(path, sizeof path, "cmd");
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) { alog("cmd %s: open errno %d", cmd, qm_errno); return false; }
-    char line[64];
-    int n = snprintf(line, sizeof line, "%s\n", cmd);
-    bool ok = write(fd, line, (size_t)n) == n;
-    close(fd);
+    bool ok = nbte::deckCmd(cmd);
     alog("cmd %s -> %d", cmd, (int)ok);
     return ok;
 }
@@ -242,6 +215,16 @@ void decide(bool approve) {
 }
 
 bool onApprove(void*, const bmw::Parcel&) { decide(true); return true; }
+
+template <unsigned Row> bool onQueueRow(void*, const bmw::Parcel&) {
+    if (!g_live) return true;
+    if (!g_shownId || Row >= g_queueRows || g_queueRows == 99) return true;
+    char cmd[40];
+    snprintf(cmd, sizeof cmd, "qtoggle %u %u", g_shownId, Row);
+    sendCmd(cmd);
+    startPolling(g_live);
+    return true;
+}
 bool onDeny(void*, const bmw::Parcel&) { decide(false); return true; }
 
 bool onForget(void*, const bmw::Parcel&) {
@@ -258,7 +241,34 @@ bool onForget(void*, const bmw::Parcel&) {
     return true;
 }
 
+// ---- Add apps: the knob through a list of blank rows (nbte_deck_window.hpp) --------------------------------------
+void goMain(bmw::PluginApp* app) { app->triggerEvent(kEventMain); }
+
+nbte::DeckWindow g_aa = {"aa open", {kAddAppsState, kAddAppsCard, 0}, {kEventAaList, kEventAaCard, 0}, 2, kRingModel,
+                         &goMain, 0, &logLine};
+
+bool onAaSelect(void*, const bmw::Parcel& p) { nbte::deckSelect(g_aa, p); return true; }
+bool onAaPress(void*, const bmw::Parcel&) { nbte::deckPress(g_aa); return true; }
+
+void aaShown(unsigned level, const bmw::Parcel& p) {
+    bool on = false;
+    p.readBool(on);
+    alog("aa shown %u %d", level, (int)on);
+    if (!g_live) return;
+    nbte::deckShown(g_aa, g_live, level, on);
+    if (on) startPolling(g_live);
+}
+
+bool onAaShown(void*, const bmw::Parcel& p) { aaShown(0, p); return true; }
+bool onAaCardShown(void*, const bmw::Parcel& p) { aaShown(1, p); return true; }
+
+void aaNavPoll(bmw::PluginApp* app) { nbte::deckPoll(g_aa, app); }
+
+// Back from the tiles lands on the Add apps button, whose preview pane keeps 710 "shown": the main screen taking the
+// focus is what tells the window to go.
 bool onMainFocus(void*, const bmw::Parcel&) {
+    alog("main focus");
+    nbte::deckClose(g_aa);                       // 710 stays "shown": the preview pane still shows it
     if (g_live) { ensureServer(); g_shown[0] = 0; showStatus(g_live); startPolling(g_live); }
     return true;
 }
@@ -276,15 +286,36 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActApprove, &onApprove);
     addAction(self, kActDeny, &onDeny);
     addAction(self, kActForget, &onForget);
+    addAction(self, kActQueueApprove, &onApprove);
+    addAction(self, kActQueueCancel, &onDeny);
+    addAction(self, kActQueueRow0 + 0, &onQueueRow<0>);
+    addAction(self, kActQueueRow0 + 1, &onQueueRow<1>);
+    addAction(self, kActQueueRow0 + 2, &onQueueRow<2>);
+    addAction(self, kActQueueRow0 + 3, &onQueueRow<3>);
+    addAction(self, kActQueueRow0 + 4, &onQueueRow<4>);
+    addAction(self, kActQueueRow0 + 5, &onQueueRow<5>);
+    addAction(self, kActQueueRow0 + 6, &onQueueRow<6>);
+    addAction(self, kActQueueRow0 + 7, &onQueueRow<7>);
+    addAction(self, kActAaPress, &onAaPress);
+    addAction(self, kActAaSelect, &onAaSelect);
     bmw::ActionDelegate f;
     f.object = self;
     f.stub = &onMainFocus;
     self->addHandler(kMainState, bmw::kHandlerFocus, f);
+    bmw::ActionDelegate shown;
+    shown.object = self;
+    shown.stub = &onAaShown;
+    self->addHandler(kAddAppsState, bmw::kHandlerShown, shown);
+    bmw::ActionDelegate card;
+    card.object = self;
+    card.stub = &onAaCardShown;
+    self->addHandler(kAddAppsCard, bmw::kHandlerShown, card);
     bool ok = self->onInit();
-    findServer();
+    nbte::deckFind();
+    if (nbte::deckPid()) sendCmd("aa close");   // a new HMI: an Add apps window of the last one must not stay up
     setStatus(self, kStatusIdle, 0);
-    showText(self, g_server[0] ? "id=0\n\nOpen to start the installer\n\n\n\n\n\n\n" : "id=0\n\ndeck-qnx missing\n\n\n\n\n\n");
-    alog("onInit -> %d, server %s", (int)ok, g_server[0] ? g_server : "(missing)");
+    showText(self, nbte::deckServer().exe[0] ? "id=0\n\nOpen to start the installer\n\n\n\n\n\n\n" : "id=0\n\ndeck-qnx missing\n\n\n\n\n\n");
+    alog("onInit -> %d, server %s", (int)ok, nbte::deckServer().exe[0] ? nbte::deckServer().exe : "(missing)");
     return ok;
 }
 

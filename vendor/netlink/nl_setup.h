@@ -63,7 +63,7 @@ enum { NL_STEP_TODO, NL_STEP_NOW, NL_STEP_OK, NL_STEP_FAIL };
 enum {
     NL_USER_NONE,               /* nothing to press: the user does something outside (pairs, plugs in) or waits */
     NL_USER_CODING,             /* "Change the coding": the user's yes for the coding write */
-    NL_USER_HOTSPOT,            /* "Enter hotspot name": the speller for the hotspot name and password */
+    NL_USER_HOTSPOT,            /* "Choose the hotspot": the scanned list (or the speller), then the password */
     NL_USER_RETRY               /* "Try again": do the step's action now */
 };
 
@@ -136,6 +136,12 @@ int nl_form_encode(const char *in, char *out, int cap);
  * a big-endian u16 count, then that many UTF-16BE units; written as UTF-8. -> length, -1 when malformed or too long.
  * A letter event carries one letter, "del" for the delete key; the result carries the whole text. */
 int nl_speller_text(const unsigned char *p, unsigned n, char *out, int cap);
+
+/* The networks of an ESP32 `scan` reply ("ok scan 3: My iPhone (-48) | Home (-80) | My iPhone (-90)", strongest
+ * first) for the "Choose the hotspot" list (T39): names without the signal, no repeats, at most `max`. -> count. */
+#define NL_SCAN_MAX 6
+#define NL_SSID_BYTES 33
+int nl_scan_names(const char *reply, char names[][NL_SSID_BYTES], int max);
 
 /* The "on" value from the printed "off" one: "va_PAN_PROFILE_nicht_aktiv" -> "va_PAN_PROFILE". -> 1 derived. */
 int nl_coding_on_from_off(const char *raw, char *out, int cap);
