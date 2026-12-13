@@ -144,7 +144,14 @@ static void test_apps_mode(AaCtl *a) {
     aa_ctl_command(a, "open apps", 0);
     aa_ctl_command(a, "tap 3", 0);                       /* RCDash, not installed: Install */
     CHECK(has(a, "buttons\tInstall\tBack\n"));
+    a->button = AA_BUTTON_LAST;                          /* what deck-qnx sets when an install ends */
+    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n"
+                    "app\tRCDash\tDash\t-\t2.0.0\n");
+    CHECK(has(a, "button\t2\n") && has(a, "buttons\tOpen\tRemove\tBack\n"));   /* Back, not Remove */
+    aa_ctl_command(a, "ring -1", 0);
+    CHECK(a->button == 1);
     aa_ctl_command(a, "back", 0);
+    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
     aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\n");
     CHECK(aa_ctl_count(a) == 3 && has(a, "app\tHeroSwap\tHero\tswap\t-\t1.1.0\t\t\n"));   /* removed: to get */
     aa_ctl_command(a, "open apps", 0);

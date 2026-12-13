@@ -44,6 +44,8 @@ enum { AA_MODE_STORE, AA_MODE_APPS };
 enum { AA_ACT_NONE, AA_ACT_PAIR, AA_ACT_SETTINGS, AA_ACT_OPEN, AA_ACT_REMOVE };
 /* card buttons */
 enum { AA_BTN_INSTALL, AA_BTN_OPEN, AA_BTN_UPDATE, AA_BTN_REMOVE, AA_BTN_BACK };
+/* button: the last one (Back) whatever the buttons are by then (an install ends before the app shows installed) */
+#define AA_BUTTON_LAST 99
 
 typedef struct {
     int open, card, sel, button, progress;   /* sel 0 = the first tile, apps from 1, tabs -2 / -1 (store);
@@ -95,6 +97,8 @@ int aa_ctl_count(const AaCtl *a);
 int aa_ctl_field(const AaCtl *a, int row, int field, char *out, size_t n);
 /* The card's buttons (AA_BTN_*), in order; returns how many. */
 int aa_ctl_buttons(const AaCtl *a, int *out);
+/* The focused button: an index into aa_ctl_buttons, AA_BUTTON_LAST and other values out of range clamped. */
+int aa_ctl_button(const AaCtl *a);
 /* How deep the window is, for the plugin's HMI states: 0 the tiles, 1 a card or the store opened from apps, 2 both. */
 int aa_ctl_level(const AaCtl *a);
 /* The model text for the renderer (aa_ui.h format); "quit" when the screen is closed. */

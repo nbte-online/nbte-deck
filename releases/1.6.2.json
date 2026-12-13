@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.6.2",
+  "sha256": "e89e0fdd03e5494d5eba4a1202942f50454e6a5b8f6725ac5d0522905988b99e",
+  "bytes": 446157,
+  "files": 8,
+  "released": "2026-12-13",
+  "notes": [
+    "Card focus goes to Back after an install; the knob no longer drops its first notch on a card"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

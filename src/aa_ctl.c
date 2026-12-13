@@ -184,6 +184,11 @@ int aa_ctl_buttons(const AaCtl *a, int *out) {
     return n;
 }
 
+int aa_ctl_button(const AaCtl *a) {
+    int b[4], n = aa_ctl_buttons(a, b);
+    return a->button < 0 ? 0 : a->button >= n ? n - 1 : a->button;
+}
+
 int aa_ctl_level(const AaCtl *a) {
     return (a->card ? 1 : 0) + (a->from_apps && a->mode == AA_MODE_STORE ? 1 : 0);
 }
@@ -236,7 +241,8 @@ static void press_tiles(AaCtl *a) {
 }
 
 static void press_card(AaCtl *a, long now) {
-    int b[4], n = aa_ctl_buttons(a, b), k = a->button < 0 ? 0 : a->button >= n ? n - 1 : a->button;
+    int b[4], k = aa_ctl_button(a);
+    aa_ctl_buttons(a, b);
     if (a->card == AA_CARD_CONNECT || b[k] == AA_BTN_BACK) { a->card = 0; return; }
     if (b[k] == AA_BTN_INSTALL || b[k] == AA_BTN_UPDATE) { press_install(a, now); a->confirm = 0; return; }
     aa_ctl_field(a, a->sel - 1, 1, a->target, sizeof a->target);
@@ -252,7 +258,7 @@ static void ring(AaCtl *a, int step) {
     if (a->card == AA_CARD_CONNECT) { a->button = 0; return; }
     if (a->card) {
         int b[4], n = aa_ctl_buttons(a, b);
-        a->button += step;
+        a->button = aa_ctl_button(a) + step;
         a->button = a->button < 0 ? 0 : a->button >= n ? n - 1 : a->button;
         if (step) a->confirm = 0;
         return;
@@ -354,7 +360,7 @@ int aa_ctl_model(const AaCtl *a, char *out, size_t n) {
     int k = model_head(a, out, n);
 #define ADD(...) do { if (k < (int)n) k += snprintf(out + k, n - (size_t)k, __VA_ARGS__); } while (0)
     if (k < (int)n) k += model_apps(a, out + k, n - (size_t)k);
-    ADD("view\t%s\nsel\t%d\nbutton\t%d\nprogress\t%d\n", views[a->card], a->sel, a->button, a->progress);
+    ADD("view\t%s\nsel\t%d\nbutton\t%d\nprogress\t%d\n", views[a->card], a->sel, aa_ctl_button(a), a->progress);
     if (a->mode == AA_MODE_APPS) ADD("mode\tapps\n");
     else if (aa_ctl_known(a) && aa_ctl_paired(a)) ADD("tabs\t%s\t%s\ntab\t%d\n", TAB_NAMES[0], TAB_NAMES[1], a->tab);
     if (a->card == AA_CARD_APP && k < (int)n) k += model_card(a, out + k, n - (size_t)k);

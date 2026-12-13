@@ -45,6 +45,7 @@ struct DeckWindow {
     // state
     bool open, shown[kDeckLevels], left[kDeckLevels];
     int row, count, gone, level;                  // level: the depth aa_nav named last
+    bool filled;                                   // the blank rows are in the model (every list shares them)
     char nav[48];
 };
 
@@ -223,7 +224,8 @@ inline void deckShown(DeckWindow& w, bmw::PluginApp* app, unsigned k, bool on) {
     w.row = -1;                                    // the other list reports its own row next: a new base, no jump
     if (on) {
         deckEnsure();
-        deckFillRing(w, app);
+        if (!w.filled) deckFillRing(w, app);       // once: a refill takes seconds and the list drops notches meanwhile
+        w.filled = true;
         if (!w.open) { w.count = 1000; deckWriteRing(w); }   // the base before "open": deck-qnx reads it as the start
         if (k + 1 < w.levels && w.left[k + 1] && w.open) deckSend(w, "aa back");
         if (k + 1 < w.levels) w.left[k + 1] = false;

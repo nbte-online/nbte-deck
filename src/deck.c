@@ -50,7 +50,7 @@
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
 
-#define DECK_VERSION "1.6.1"
+#define DECK_VERSION "1.6.2"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -2330,8 +2330,7 @@ static void aa_job_step(long now) {
             g_aa.progress = -1;
             snprintf(g_aa.error, sizeof g_aa.error, "%s", g_req.msg);
         }
-        int b[4], nb = aa_ctl_buttons(&g_aa, b);
-        g_aa.button = nb - 1;                        /* Back: a second press must not install it again */
+        g_aa.button = AA_BUTTON_LAST;                /* Back: a second press must not install (or remove) it again */
         g_aa_job[0] = 0;
         g_aa_req = 0;
         if (g_aa.mode == AA_MODE_APPS || g_aa.from_apps) aa_local_scan();
