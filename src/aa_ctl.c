@@ -7,6 +7,7 @@
 #include <string.h>
 #endif
 #include "aa_ctl.h"
+#include "aa_version.h"
 
 static const char *const TAB_NAMES[AA_TABS] = {"Official", "Community"};
 
@@ -159,7 +160,7 @@ static int has_update(const AaCtl *a) {
     char have[24], latest[24];
     aa_ctl_field(a, a->sel - 1, 4, have, sizeof have);
     aa_ctl_field(a, a->sel - 1, 5, latest, sizeof latest);
-    return latest[0] && strcmp(have, latest) != 0;
+    return aa_version_newer(latest, have);
 }
 
 /* the selected app is on the unit: a version in its "installed" field, "-" = not */
@@ -226,6 +227,40 @@ static void press_lead(AaCtl *a) {
     a->button = 0;
 }
 
+/* The store's card of app id (Update, Remove; Install for one not on the unit), Back returning to Apps; 0 when the
+ * account's catalog does not list it */
+static int store_card(AaCtl *a, const char *id) {
+    char f[40];
+    if (!cat_line(a, id)) return 0;
+    to_store(a);
+    a->from_apps = 2;                                /* Back from this card goes straight to Apps */
+    for (a->tab = 0; a->tab < AA_TABS; a->tab++)
+        for (int r = 0; app_line(a, r); r++)
+            if (aa_ctl_field(a, r, 1, f, sizeof f) == 0 && !strcmp(f, id)) {
+                a->sel = r + 1;
+                a->card = AA_CARD_APP;
+                a->confirm = 0;
+                a->button = 0;
+                return 1;
+            }
+    a->tab = 0;
+    return 1;
+}
+
+/* Apps: an installed app opens at once; its Update and Remove live in the store's card (store_card). Apps itself
+ * and an app the catalog does not list keep the card here. */
+static int press_apps_tile(AaCtl *a) {
+    char id[33];
+    if (aa_ctl_field(a, a->sel - 1, 1, id, sizeof id) != 0 || !id[0]) return 0;
+    if (installed(a) && strcmp(id, "Apps")) {
+        snprintf(a->target, sizeof a->target, "%s", id);
+        a->action = AA_ACT_OPEN;
+        a->open = 0;
+        return 1;
+    }
+    return store_card(a, id);
+}
+
 static void press_tiles(AaCtl *a) {
     int count = aa_ctl_count(a);
     if (a->sel < 0) { a->tab = a->sel + AA_TABS; return; }   /* a tab: shown; the focus stays, the knob goes on down */
@@ -235,22 +270,29 @@ static void press_tiles(AaCtl *a) {
         return;
     }
     if (!count) { snprintf(a->want, sizeof a->want, "catalog"); return; }
+    if (a->mode == AA_MODE_APPS && press_apps_tile(a)) return;
     a->card = AA_CARD_APP;
     a->confirm = 0;
     a->button = 0;
 }
 
+/* a card's Back: to its tiles, or to Apps when Apps opened the store's card (store_card) */
+static void card_back(AaCtl *a) {
+    a->card = 0;
+    a->confirm = 0;
+    if (a->from_apps == 2) { a->mode = AA_MODE_APPS; a->from_apps = 0; a->tab = 0; a->sel = 0; }
+}
+
 static void press_card(AaCtl *a, long now) {
     int b[4], k = aa_ctl_button(a);
     aa_ctl_buttons(a, b);
-    if (a->card == AA_CARD_CONNECT || b[k] == AA_BTN_BACK) { a->card = 0; return; }
+    if (a->card == AA_CARD_CONNECT || b[k] == AA_BTN_BACK) { card_back(a); return; }
     if (b[k] == AA_BTN_INSTALL || b[k] == AA_BTN_UPDATE) { press_install(a, now); a->confirm = 0; return; }
     aa_ctl_field(a, a->sel - 1, 1, a->target, sizeof a->target);
     if (b[k] == AA_BTN_OPEN) { a->action = AA_ACT_OPEN; a->open = 0; a->card = 0; return; }
     if (!a->confirm) { a->confirm = 1; return; }     /* Remove: the label asks once more */
     a->action = AA_ACT_REMOVE;
-    a->confirm = 0;
-    a->card = 0;
+    card_back(a);                                    /* a card Apps opened: Apps again, without the app */
 }
 
 static void ring(AaCtl *a, int step) {
@@ -273,14 +315,19 @@ static void open_cmd(AaCtl *a, const char *arg) {
     a->card = 0;
     a->from_apps = 0;
     a->tab = 0;
-    a->mode = !strcmp(arg, "apps") ? AA_MODE_APPS : AA_MODE_STORE;
+    a->mode = !strncmp(arg, "apps", 4) ? AA_MODE_APPS : AA_MODE_STORE;
     /* the HMI list opens on its first row and turns no higher: the store starts on its first tab, so both are reached */
     a->sel = a->mode == AA_MODE_STORE && aa_ctl_paired(a) ? -AA_TABS : 0;
     snprintf(a->want, sizeof a->want, "catalog");    /* apps mode too: the Update buttons need the latest versions */
+    if (strncmp(arg, "apps:", 5) || store_card(a, arg + 5)) return;
+    for (int r = 0; app_line(a, r); r++) {           /* "apps:ID", an app with no screen: its card, here */
+        char f[40];
+        if (aa_ctl_field(a, r, 1, f, sizeof f) == 0 && !strcmp(f, arg + 5)) { a->sel = r + 1; a->card = AA_CARD_APP; }
+    }
 }
 
 static void back_cmd(AaCtl *a) {                     /* the HMI Back key: a card to its tiles, the store to the apps */
-    if (a->card) { a->card = 0; a->confirm = 0; return; }
+    if (a->card) { card_back(a); return; }
     if (a->mode == AA_MODE_STORE && a->from_apps) { a->mode = AA_MODE_APPS; a->from_apps = 0; a->sel = 0; }
 }
 

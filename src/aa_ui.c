@@ -1,6 +1,7 @@
 /* aa_ui.c - see aa_ui.h. Sizes are in units of the canvas height / 540 (the emulator's 1440x540 screen). */
 #include "aa_ui.h"
 #include "aa_icons.h"
+#include "aa_version.h"
 
 #ifdef QNX_TARGET
 #include "qnxmini.h"
@@ -90,7 +91,7 @@ void aa_parse(AaModel *m, const char *text) {
 
 int aa_state(const AaApp *a) {
     if (!a->installed[0] || !strcmp(a->installed, "-")) return AA_NOT_INSTALLED;
-    return strcmp(a->installed, a->latest) && a->latest[0] ? AA_UPDATE : AA_INSTALLED;
+    return aa_version_newer(a->latest, a->installed) ? AA_UPDATE : AA_INSTALLED;
 }
 
 int aa_rows_visible(int height) { return (height - height * 150 / 540) / (height * 76 / 540); }

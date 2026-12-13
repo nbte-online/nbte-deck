@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "aa_ctl.h"
+#include "aa_version.h"
 
 static int failures;
 
@@ -12,6 +13,17 @@ static int failures;
 
 static const char CATALOG[] = "account\towner\napp\tHeroSwap\tHero\tswap\t1.0.0\t1.1.0\napp\tRCDash\tDash\tdash\t-\t2.0.0\n"
                               "app\tnf-aa\tAndroid Auto\tphone\t-\t1.0\tc\t12\t3";
+
+static void test_versions(void) {
+    CHECK(aa_version_newer("1.6.2", "1.6.1"));
+    CHECK(aa_version_newer("1.10.0", "1.9.9"));
+    CHECK(!aa_version_newer("0.3.1", "0.4.0"));                 /* a newer build than the catalog: no Update */
+    CHECK(!aa_version_newer("1.6.2", "1.6.2"));
+    CHECK(aa_version_newer("0.2.0", "0.2.0-alpha.1"));
+    CHECK(!aa_version_newer("0.2.0-alpha.1", "0.2.0"));
+    CHECK(aa_version_newer("0.2.0-beta.1", "0.2.0-alpha.1"));
+    CHECK(!aa_version_newer("", "1.0"));
+}
 
 static int has(const AaCtl *a, const char *line) {
     static char model[AA_CAT_CAP + 512];
@@ -126,24 +138,24 @@ static void test_apps_mode(AaCtl *a) {
     CHECK(has(a, "app\tHeroSwap\tHeroSwap\tswap\t1.0.0\t1.1.0\t\t\n"));   /* summary, latest from the catalog */
     aa_ctl_command(a, "ring -3", 0);
     CHECK(a->sel == 0);                                  /* no tabs here */
-    aa_ctl_command(a, "tap 1", 0);                       /* Deck: Open only (the installer stays) */
-    CHECK(has(a, "buttons\tOpen\tBack\n"));
-    aa_ctl_command(a, "back", 0);
-    aa_ctl_command(a, "tap 2", 0);
-    CHECK(has(a, "buttons\tOpen\tUpdate\tRemove\tBack\n") && aa_ctl_level(a) == 1);
+    aa_ctl_command(a, "tap 1", 0);                       /* an installed app opens at once */
+    CHECK(a->action == AA_ACT_OPEN && !a->open && !strcmp(a->target, "Deck") && !a->card);
+    a->action = AA_ACT_NONE;
+    aa_ctl_command(a, "open apps:HeroSwap", 0);          /* Apps found no screen: the store's card */
+    CHECK(a->mode == AA_MODE_STORE && a->card && aa_ctl_level(a) == 2);
+    CHECK(has(a, "buttons\tOpen\tUpdate\tRemove\tBack\n"));
     aa_ctl_command(a, "ring 2", 0);
     aa_ctl_command(a, "press", 0);
     CHECK(has(a, "Remove: sure?") && a->action == AA_ACT_NONE);
     aa_ctl_command(a, "press", 0);
-    CHECK(a->action == AA_ACT_REMOVE && !strcmp(a->target, "HeroSwap") && !a->card);
+    CHECK(a->action == AA_ACT_REMOVE && !strcmp(a->target, "HeroSwap") && !a->card && a->mode == AA_MODE_APPS);
     a->action = AA_ACT_NONE;
-    aa_ctl_command(a, "tap 2", 0);
-    aa_ctl_command(a, "tapb 0", 0);                      /* Open: the window goes, deck-qnx opens the app */
-    CHECK(a->action == AA_ACT_OPEN && !a->open && !strcmp(a->target, "HeroSwap"));
-    a->action = AA_ACT_NONE;
+    aa_ctl_command(a, "open apps:HeroSwap", 0);
+    aa_ctl_command(a, "back", 0);                        /* Back: straight to Apps */
+    CHECK(a->mode == AA_MODE_APPS && !a->card && aa_ctl_level(a) == 0);
     aa_ctl_command(a, "open apps", 0);
-    aa_ctl_command(a, "tap 3", 0);                       /* RCDash, not installed: Install */
-    CHECK(has(a, "buttons\tInstall\tBack\n"));
+    aa_ctl_command(a, "tap 3", 0);                       /* RCDash, not installed: the store's card, Install */
+    CHECK(a->mode == AA_MODE_STORE && has(a, "buttons\tInstall\tBack\n"));
     a->button = AA_BUTTON_LAST;                          /* what deck-qnx sets when an install ends */
     aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n"
                     "app\tRCDash\tDash\t-\t2.0.0\n");
@@ -151,6 +163,7 @@ static void test_apps_mode(AaCtl *a) {
     aa_ctl_command(a, "ring -1", 0);
     CHECK(a->button == 1);
     aa_ctl_command(a, "back", 0);
+    CHECK(a->mode == AA_MODE_APPS);
     aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
     aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\n");
     CHECK(aa_ctl_count(a) == 3 && has(a, "app\tHeroSwap\tHero\tswap\t-\t1.1.0\t\t\n"));   /* removed: to get */
@@ -167,6 +180,7 @@ static void test_apps_mode(AaCtl *a) {
 
 int main(void) {
     static AaCtl a;
+    test_versions();
     aa_ctl_init(&a);
     aa_ctl_command(&a, "open", 0);
     CHECK(!strcmp(a.want, "catalog"));

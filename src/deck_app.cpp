@@ -32,7 +32,7 @@
 #include "nbte_apps.hpp"
 #include "nbte_deck_window.hpp"
 
-#define DECK_APP_VERSION "1.6.2"
+#define DECK_APP_VERSION "1.6.3"
 
 namespace {
 

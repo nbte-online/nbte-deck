@@ -50,7 +50,7 @@
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
 
-#define DECK_VERSION "1.6.2"
+#define DECK_VERSION "1.6.3"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -2480,12 +2480,12 @@ static void aa_tap_orphan(void) {
     g_aa_orphan_ms = now_ms();
 }
 
-/* "aa open [apps] | close | back | press" from the Deck screen and the Apps screen */
+/* "aa open [apps[:APP]] | close | back | press" from the Deck screen and the Apps screen */
 static void aa_command(const char *cmd) {
     long now = mono_s();
     char before[48], tap[32];
     snprintf(before, sizeof before, "%s", g_aa.want);
-    int opening = !strcmp(cmd, "open") || !strcmp(cmd, "open apps");
+    int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9);
     if (!opening) aa_ring_step(now);                 /* the last notches first: a quick turn + press hits the right tile */
     if (!strcmp(cmd, "press") && g_aa_pid) {
         aa_tap_take(tap, sizeof tap);
