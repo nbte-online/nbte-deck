@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.6.4",
+  "sha256": "85b082798b5c7bb40c87291ef527f6b0e14ab953df6d5b51eb4ce9cf46e21ba5",
+  "bytes": 456067,
+  "files": 8,
+  "released": "2026-12-14",
+  "notes": [
+    "Widget tile: choose which home tile (Media, Navigation, Communication, My Vehicle, Notifications or ConnectedDrive) shows your app widgets"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

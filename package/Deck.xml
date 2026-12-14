@@ -13,6 +13,13 @@
       <hmiAction id="606" target="670" />
       <hmiAction id="607" target="690" />
       <hmiAction id="608" target="710" />
+      <hmiAction id="609" target="580" />
+      <raAction id="581" />
+      <raAction id="582" />
+      <raAction id="583" />
+      <raAction id="584" />
+      <raAction id="585" />
+      <raAction id="586" />
       <raAction id="641" />
       <raAction id="642" />
       <raAction id="620" />
@@ -45,6 +52,12 @@
       <raDataModel id="636" />
       <raDataModel id="637" />
       <raListModel id="640" />
+      <raDataModel id="591" />
+      <raDataModel id="592" />
+      <raDataModel id="593" />
+      <raDataModel id="594" />
+      <raDataModel id="595" />
+      <raDataModel id="596" />
     </models>
     <events>
       <!-- shows the main screen: fired when the Apps list opens this app (sdk nbte_apps.hpp) -->
@@ -65,6 +78,7 @@
           <button id="688" action="608" text="Add apps" />
           <button id="683" action="601" text="Pair new device" />
           <button id="686" action="606" text="Status" />
+          <button id="689" action="609" text="Widget tile" />
           <button id="685" action="605" text="How to" />
           <button id="684" action="604" text="Forget all devices" />
           <label id="678" model="618" text="App Installer"><properties><property id="2" value="false"/></properties></label>
@@ -104,6 +118,19 @@
       <hmiState id="712" parentId="710" text="Add apps">
         <components>
           <list id="713" model="640" action="641" selectAction="642" />
+        </components>
+      </hmiState>
+      <!-- the home tile that shows plugin widgets (sdk nbte_tilestate.hpp): one row per tile, "(*)" marks the chosen
+           one; a press saves it and moves the widgets at once -->
+      <hmiState id="580" parentId="650" text="Widget tile">
+        <components>
+          <button id="571" action="581" model="591" text=" " />
+          <button id="572" action="582" model="592" text=" " />
+          <button id="573" action="583" model="593" text=" " />
+          <button id="574" action="584" model="594" text=" " />
+          <button id="575" action="585" model="595" text=" " />
+          <button id="576" action="586" model="596" text=" " />
+          <label id="577" text="Widget: Contents of main menu" />
         </components>
       </hmiState>
       <hmiState id="660" parentId="650" text="How to">

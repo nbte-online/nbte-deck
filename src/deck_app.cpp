@@ -26,13 +26,18 @@
 //                 selectAction 642 and press (raAction 641). A card is hmiState 712 (list 713). Knob ring, open,
 //                 close, Back and the daemon's aa_nav are handled by nbte::DeckWindow (nbte_deck_window.hpp, the
 //                 same code the Apps plugin uses for its "aa open apps" window).
+//   hmiState 580  Widget tile (Deck >= 1.6.4, T57): main screen button 689 (hmiAction 609); one button per home tile
+//                 (571..576, raAction 581..586, text in raDataModel 591..596, "(*)" = chosen). A press moves plugin
+//                 widgets to that tile (sdk nbte_tilestate.hpp) and saves the name in /var/opt/nbtdeck/widget-tile.txt;
+//                 onInit moves them again after an HMI start.
 // Log: /dev/shmem/deck-app.log
 #include "qnxmini.h"
 #include "bmw_pluginapp.hpp"
 #include "nbte_apps.hpp"
 #include "nbte_deck_window.hpp"
+#include "nbte_tilestate.hpp"
 
-#define DECK_APP_VERSION "1.6.3"
+#define DECK_APP_VERSION "1.6.4"
 
 namespace {
 
@@ -241,6 +246,45 @@ bool onForget(void*, const bmw::Parcel&) {
     return true;
 }
 
+// ---- Widget tile: the home tile that shows plugin widgets (nbte_tilestate.hpp) ------------------------------------
+const unsigned kActTile0 = 581, kTileModel0 = 591;
+const char* const kTilePath = "/var/opt/nbtdeck/widget-tile.txt";
+const char* const kTileTitles[nbte::kHomeTileCount] = {"ConnectedDrive", "Media/Radio", "Communication",
+                                                       "Navigation",     "My Vehicle",  "Notifications"};
+unsigned g_tile;                                 // index in nbte::kHomeTiles; 0 = ConnectedDrive, the stock place
+
+void showTiles(bmw::PluginApp* app) {
+    char row[48];
+    for (unsigned i = 0; i < nbte::kHomeTileCount; i++) {
+        snprintf(row, sizeof row, "%s %s", i == g_tile ? "(*)" : "( )", kTileTitles[i]);
+        app->updateModel(kTileModel0 + i, row);
+    }
+}
+
+/* The saved tile (a name from nbte::kHomeTiles), moved to at once; a missing or unknown file means ConnectedDrive. */
+void loadTile() {
+    char text[32];
+    if (nbte::deckRead(kTilePath, text, sizeof text) <= 0) return;
+    unsigned state = nbte::homeTileState(text);
+    for (unsigned i = 1; i < nbte::kHomeTileCount; i++)
+        if (nbte::kHomeTiles[i].state == state) g_tile = i;
+    if (g_tile) nbte::tileStatePatch(state, &logLine);
+}
+
+template <unsigned Row> bool onTileRow(void*, const bmw::Parcel&) {
+    if (nbte::tileStatePatch(nbte::kHomeTiles[Row].state, &logLine) != 0) return true;
+    g_tile = Row;
+    mkdir("/var/opt/nbtdeck", 0755);
+    int fd = open(kTilePath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        write(fd, nbte::kHomeTiles[Row].name, strlen(nbte::kHomeTiles[Row].name));
+        close(fd);
+    }
+    alog("widget tile -> %s", nbte::kHomeTiles[Row].name);
+    if (g_live) showTiles(g_live);
+    return true;
+}
+
 // ---- Add apps: the knob through a list of blank rows (nbte_deck_window.hpp) --------------------------------------
 void goMain(bmw::PluginApp* app) { app->triggerEvent(kEventMain); }
 
@@ -297,6 +341,12 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActQueueRow0 + 6, &onQueueRow<6>);
     addAction(self, kActQueueRow0 + 7, &onQueueRow<7>);
     addAction(self, kActAaPress, &onAaPress);
+    addAction(self, kActTile0 + 0, &onTileRow<0>);
+    addAction(self, kActTile0 + 1, &onTileRow<1>);
+    addAction(self, kActTile0 + 2, &onTileRow<2>);
+    addAction(self, kActTile0 + 3, &onTileRow<3>);
+    addAction(self, kActTile0 + 4, &onTileRow<4>);
+    addAction(self, kActTile0 + 5, &onTileRow<5>);
     addAction(self, kActAaSelect, &onAaSelect);
     bmw::ActionDelegate f;
     f.object = self;
@@ -314,6 +364,8 @@ bool appOnInit(bmw::PluginApp* self) {
     nbte::deckFind();
     if (nbte::deckPid()) sendCmd("aa close");   // a new HMI: an Add apps window of the last one must not stay up
     setStatus(self, kStatusIdle, 0);
+    loadTile();
+    showTiles(self);
     showText(self, nbte::deckServer().exe[0] ? "id=0\n\nOpen to start the installer\n\n\n\n\n\n\n" : "id=0\n\ndeck-qnx missing\n\n\n\n\n\n");
     alog("onInit -> %d, server %s", (int)ok, nbte::deckServer().exe[0] ? nbte::deckServer().exe : "(missing)");
     return ok;
