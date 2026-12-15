@@ -48,9 +48,10 @@
 #define QM_WNOHANG_OR_HOST WNOHANG
 #endif
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
+#include "nbte_attention.h"
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
 
-#define DECK_VERSION "1.6.4"
+#define DECK_VERSION "1.6.19"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -2267,28 +2268,43 @@ static void app_ini(const char *app, const char *key, char *out, int cap) {
 }
 
 /* Apps (the manager): the installed apps with an nbtapp.ini (ours and the community's own), for aa_ctl_local as
- * "app <folder> <title> - <version>"; the summary and the latest version come from the account's catalog */
+ * "app <folder> <title> - <version> <count> <reason>"; summary and latest come from the catalog.
+ * A folder without version.txt (a developer's build, deployed by hand) is installed all the same: version "dev",
+ * so its tile opens the app ("-" would mean not installed: a card with Install). */
 static void aa_local_scan(void) {
     static char lines[AA_LOCAL_CAP];
     size_t n = 0;
     DIR *d = opendir(g_plugins);
     void *ent;
-    while (d && (ent = readdir(d)) && n + 120 < sizeof lines) {
+    while (d && (ent = readdir(d)) && n + 180 < sizeof lines) {
         const char *name = qm_dirent_name(ent);
         char p[256], ver[40] = "", title[48];
         if (name[0] == '.' || !valid_app_name(name)) continue;
+        /* the manager itself (opening it from its own list loops) and the App Installer (the list's first tile) */
+        if (aa_ctl_hidden_in_apps(name)) continue;
         snprintf(p, sizeof p, "%s/%s/nbtapp.ini", g_plugins, name);
         if (access(p, F_OK) != 0) continue;
         snprintf(p, sizeof p, "%s/%s/version.txt", g_plugins, name);
         if (read_small(p, ver, sizeof ver) > 0) { char *nl = strchr(ver, '\n'); if (nl) *nl = 0; trim(ver); }
         app_ini(name, "title", title, sizeof title);
-        if (!strcmp(name, "Deck")) snprintf(title, sizeof title, "App Installer");
-        n += (size_t)snprintf(lines + n, sizeof lines - n, "app\t%s\t%s\t-\t%s\n", name, title[0] ? title : name,
-                              ver[0] ? ver : "-");
+        char reason[41];
+        int count;
+        nbte_attention_read(name, &count, reason, sizeof reason);
+        n += (size_t)snprintf(lines + n, sizeof lines - n, "app\t%s\t%s\t-\t%s\t%d\t%s\n",
+                              name, title[0] ? title : name, ver[0] ? ver : "dev", count, reason);
     }
     if (d) closedir(d);
     lines[n] = 0;
     aa_ctl_local(&g_aa, lines);
+    /* in the data folder: the Apps tile shows it after a restart too, before deck-qnx runs again */
+    static int last = -1;
+    int updates = aa_ctl_updates(&g_aa);
+    if (updates >= 0 && updates != last) {
+        char path[256], value[16];
+        pathf(path, sizeof path, g_data, "aa_updates");
+        int len = snprintf(value, sizeof value, "%d\n", updates);
+        if (!write_atomic(path, value, (size_t)len, 0644)) last = updates;
+    }
 }
 
 /* Remove pressed twice on an installed app's card: the owner in the car is the consent; Deck and Apps stay */
@@ -2360,8 +2376,14 @@ static void aa_ring_step(long now) {
 
 /* every loop turn: the ring file, the job, the renderer process, the model file when it changed */
 static void aa_tick(void) {
-    static char last[AA_CAT_CAP + 512], model[AA_CAT_CAP + 512];
+    static char last[16384], model[16384];
+    static long next_scan;
     long now = mono_s();
+    /* Keep a card's selected row stable while the user confirms an action. */
+    if (now >= next_scan && !(g_aa.open && g_aa.card)) {
+        aa_local_scan();
+        next_scan = now + 5;
+    }
     aa_ring_step(now);
     if (g_aa_pid > 0) aa_tap_orphan();
     aa_job_step(now);
@@ -2471,9 +2493,18 @@ static void aa_tap_orphan(void) {
     unsigned seq = (unsigned)strtol(buf, &end, 10);
     long age = (long)time(0) - strtol(end, &end, 10);
     if (seq == g_aa_tap_seen || age < 0 || age > 1) return;
+    while (*end == ' ') end++;
+    if (!strncmp(end, "ring ", 5)) {                 /* a swipe: scrolls at once; the HMI's press after it is dropped */
+        char cmd[24];
+        snprintf(cmd, sizeof cmd, "%s", end);
+        trim(cmd);
+        g_aa_tap_seen = seq;
+        aa_command(cmd);
+        g_aa_orphan_ms = now_ms();
+        return;
+    }
     if (seq != seen) { seen = seq; seen_ms = now_ms(); return; }
     if (now_ms() - seen_ms < 600) return;
-    while (*end == ' ') end++;
     if (!strncmp(end, "none", 4)) { g_aa_tap_seen = seq; return; }
     logf_("add apps: touch without a press: %s", end);
     aa_command("press");                             /* aa_tap_take finds this tap and uses it */
@@ -2485,7 +2516,7 @@ static void aa_command(const char *cmd) {
     long now = mono_s();
     char before[48], tap[32];
     snprintf(before, sizeof before, "%s", g_aa.want);
-    int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9);
+    int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9) || !strncmp(cmd, "open home", 9);
     if (!opening) aa_ring_step(now);                 /* the last notches first: a quick turn + press hits the right tile */
     if (!strcmp(cmd, "press") && g_aa_pid) {
         aa_tap_take(tap, sizeof tap);

@@ -8,15 +8,16 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source vendor/nbte/c/qnx-build.sh
 mkdir -p build
-qnx_exe build/deck-qnx src/deck.c src/aa_ctl.c src/ndk_crypto.c vendor/netlink/nl_core.c
+qnx_exe build/deck-qnx src/deck.c src/aa_ctl.c src/aa_home.c src/ndk_crypto.c vendor/netlink/nl_core.c
 qnx_exe build/addapps-qnx src/addapps.c src/aa_ui.c vendor/nbte/c/nbte_screen.c vendor/nbte/c/nbte_ttf.c \
     vendor/nbte/c/nbte_draw.c vendor/nbte/c/nbte_overlay.c vendor/nbte/c/nbte_touch.c
 HOSTCC=(cc -std=c11 -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -I vendor/nbte/c -I src)
-"${HOSTCC[@]}" src/deck.c src/aa_ctl.c src/ndk_crypto.c vendor/netlink/nl_core.c -o build/deck-host
+"${HOSTCC[@]}" src/deck.c src/aa_ctl.c src/aa_home.c src/ndk_crypto.c vendor/netlink/nl_core.c -o build/deck-host
 "${HOSTCC[@]}" tests/addapps_preview.c src/aa_ui.c vendor/nbte/c/nbte_ttf.c vendor/nbte/c/nbte_draw.c -o build/addapps_preview
 "${HOSTCC[@]}" tests/crypto_host.c src/ndk_crypto.c -o build/crypto_host
 build/crypto_host > /dev/null || { build/crypto_host; echo "crypto test vectors FAILED"; exit 1; }
-"${HOSTCC[@]}" tests/aa_ctl_host.c src/aa_ctl.c -o build/aa_ctl_host
+"${HOSTCC[@]}" tests/aa_ctl_host.c src/aa_ctl.c src/aa_home.c src/aa_ui.c \
+    vendor/nbte/c/nbte_ttf.c vendor/nbte/c/nbte_draw.c -o build/aa_ctl_host
 build/aa_ctl_host > /dev/null || { build/aa_ctl_host; echo "Add apps state test FAILED"; exit 1; }
 echo "built build/deck-host, build/crypto_host (test vectors ok)"
 OUT=${1:-../../packages/Deck}

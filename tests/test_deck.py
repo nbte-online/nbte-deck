@@ -762,6 +762,17 @@ class AddAppsScreen(unittest.TestCase):
         self.assertNotEqual(grid, listed)
         self.assertEqual(self.draw(self.MODEL + "layout\tgrid\n"), grid)
 
+    def test_attention_badge_and_reason(self):
+        """The reason only changes the card. The count changes the update badge in the grid."""
+        base = "account\towner\napp\tWeather\tWeather\tforecast\t1.0\t1.1\t0\t0"
+        grid = "\nmode\tapps\nview\tlist\nsel\t1\n"
+        card = grid.replace("list", "card")
+        first = base + "\t99\tSetup"
+        second = base + "\t99\tCheck permissions"
+        self.assertNotEqual(self.draw(base + grid), self.draw(first + grid))
+        self.assertEqual(self.draw(first + grid), self.draw(second + grid))
+        self.assertNotEqual(self.draw(first + card), self.draw(second + card))
+
     def test_icon_table_matches_the_site(self):
         sys.path.insert(0, os.path.join(DECK, "tools"))
         import gen_icons

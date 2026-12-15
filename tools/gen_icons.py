@@ -26,6 +26,17 @@ EXTRA = [  # the app screens' own tiles: Restart iDrive, Settings, Connect, the 
     ("_connect", ("#2B95FF", "#1452A8"),
      '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>'
      '<path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'),
+    # the home screen's stock sections (T57), ids "@<HMI state>": own simple line drawings
+    ("@20", ("#8B5CF6", "#4C1D95"), '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>'),
+    ("@40", ("#10B981", "#065F46"), '<path d="M12 2l7 19-7-4-7 4z"/>'),
+    ("@30", ("#3B82F6", "#1E3A8A"),
+     '<path d="M5 3h4l2 5-3 2a11 11 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 3 5a2 2 0 0 1 2-2z"/>'),
+    ("@60", ("#64748B", "#1E293B"),
+     '<path d="M3 16v-4l2-5h14l2 5v4z"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/><path d="M3 12h18"/>'),
+    ("@50", ("#0EA5E9", "#0C4A6E"),
+     '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
+    ("@1502", ("#F59E0B", "#92400E"),
+     '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>'),
     ("_store", ("#F5A524", "#B45309"),
      '<path d="M4 8h16l-1.5 12h-13z"/><path d="M9 8a3 3 0 0 1 6 0"/><path d="M12 11.5v5M9.5 14h5"/>'),
 ]
@@ -218,10 +229,11 @@ def render(apps):
     for name, (c0, c1), svg in apps:
         nums = encode(glyph_lines(svg))
         rows = [", ".join(str(v) for v in nums[k:k + 16]) for k in range(0, len(nums), 16)]
-        body.append(f"static const int16_t AA_GLYPH_{name}[] = {{\n    " + ",\n    ".join(rows) + "\n};")
+        var = re.sub(r"\W", "_", name)   # "@20" -> "_20": a C identifier
+        body.append(f"static const int16_t AA_GLYPH_{var}[] = {{\n    " + ",\n    ".join(rows) + "\n};")
     table = ["static const AaIcon AA_ICONS[] = {"]
     for name, (c0, c1), _ in apps:
-        table.append(f'    {{"{name}", 0x{c0[1:].upper()}, 0x{c1[1:].upper()}, AA_GLYPH_{name}}},')
+        table.append(f'    {{"{name}", 0x{c0[1:].upper()}, 0x{c1[1:].upper()}, AA_GLYPH_{re.sub(r"\W", "_", name)}}},')
     table.append("};")
     return "\n".join(head + body + [""] + table + ["", "#endif", ""])
 

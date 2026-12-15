@@ -12,7 +12,8 @@
  * Touch: the HMI keeps every touch and turns a tap into its hidden list's select + press, which lose the column
  * of a tile. So this process also reads the touch reports (nbte_touch, read-only) and writes what lies under the
  * finger to TAP_PATH as "<seq> <time> <command>" (tap N | tapb K | tapback | none); deck-qnx uses it for the press
- * that follows, or on its own when none follows (the header). A touch also shows a window the idle net gave back.
+ * that follows, or on its own when none follows (the header). A finger dragged up or down writes "ring N" instead
+ * (a row per row height): deck-qnx scrolls at once, as with the knob. A touch also shows a window the idle net gave back.
  * It has no network and no install logic: the catalog and the installs belong to deck-qnx and the paired account.
  * A line "hide" in the model hides the window, "quit" ends the process. The font is the unit's own UI font, read
  * at start (nothing of it is shipped); without it the built-in bitmap font is used.
@@ -79,17 +80,12 @@ static int number(const char *s) {
     return v;
 }
 
-/* a finger came down at panel x, y: tell deck-qnx what it touched (the HMI's press follows) */
-static void write_tap(const NbteCanvas *c, const AaModel *m, int x, int y, const int *pos) {
+/* one line for deck-qnx in aa_tap: "<seq> <time> <command>"; /dev/shmem refuses rename on the unit, so a failed
+ * rename falls back to one short write (as deck-qnx's write_atomic) */
+static void write_tap_line(const char *command) {
     static unsigned seq;
     char line[64];
-    int index, k;
-    int hit = aa_hit(c, m, x - pos[2], y - pos[3], &index);
-    k = snprintf(line, sizeof line, "%u %ld ", ++seq, (long)time(0));
-    if (hit == AA_HIT_TILE) k += snprintf(line + k, sizeof line - (size_t)k, "tap %d\n", index);
-    else if (hit == AA_HIT_BUTTON) k += snprintf(line + k, sizeof line - (size_t)k, "tapb %d\n", index);
-    else if (hit == AA_HIT_BACK) k += snprintf(line + k, sizeof line - (size_t)k, "tapback\n");
-    else k += snprintf(line + k, sizeof line - (size_t)k, "none\n");
+    int k = snprintf(line, sizeof line, "%u %ld %s\n", ++seq, (long)time(0), command);
     int fd = open(TAP_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
         int ok = write(fd, line, (size_t)k) == k;
@@ -97,11 +93,36 @@ static void write_tap(const NbteCanvas *c, const AaModel *m, int x, int y, const
         if (ok && rename(TAP_PATH ".tmp", TAP_PATH) == 0) return;
         unlink(TAP_PATH ".tmp");
     }
-    /* /dev/shmem refuses rename on the unit: one short write instead (as deck-qnx's write_atomic) */
     fd = open(TAP_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     write(fd, line, (size_t)k);
     close(fd);
+}
+
+/* a finger came down at panel x, y: tell deck-qnx what it touched (the HMI's press follows) */
+static void write_tap(const NbteCanvas *c, const AaModel *m, int x, int y, const int *pos) {
+    char command[32];
+    int index, hit = aa_hit(c, m, x - pos[2], y - pos[3], &index);
+    if (hit == AA_HIT_TILE) snprintf(command, sizeof command, "tap %d", index);
+    else if (hit == AA_HIT_BUTTON) snprintf(command, sizeof command, "tapb %d", index);
+    else if (hit == AA_HIT_BACK) snprintf(command, sizeof command, "tapback");
+    else snprintf(command, sizeof command, "none");
+    write_tap_line(command);
+}
+
+/* A finger dragged up or down the list (a touch screen has no knob to scroll with): one "ring" of a row per row
+ * height it moved, the way the knob scrolls, so the focus and the scroll stay one thing. The line replaces the
+ * finger's tap, so a swipe opens nothing. The card has no list to scroll. */
+static void swipe_scroll(const NbteCanvas *c, const AaModel *m, int start_y, int y, int *done_rows) {
+    if (m->card) return;
+    int row_h = m->list ? (c->h - c->h * 104 / 540) / aa_rows_visible(c->h) : c->h * 216 / 540;
+    int rows = (start_y - y) / (row_h > 0 ? row_h : 1);
+    if (rows == *done_rows) return;
+    int step = m->list ? 1 : aa_grid_cols(c->w, c->h);
+    char command[32];
+    snprintf(command, sizeof command, "ring %d", (rows - *done_rows) * step);
+    *done_rows = rows;
+    write_tap_line(command);
 }
 
 static volatile int g_stop;
@@ -115,19 +136,25 @@ static void set_shown(NbteScreen *screen, NbteOverlay *overlay, int ready, int o
     else nbte_overlay_restore(overlay);
 }
 
-/* 1 when a finger came down. A window the idle net gave back comes again first (the model did not say "hide"),
- * so the touch lands on it and not on the blank HMI list under it. */
+/* 1 when a finger came down or moved. A window the idle net gave back comes again first (the model did not say
+ * "hide"), so the touch lands on it and not on the blank HMI list under it. */
 static int poll_touch(NbteTouch *touch, NbteScreen *screen, NbteOverlay *overlay, int ready, const AaModel *m,
                       const char *text, const int *pos) {
+    static int start_y, done_rows, pressed;
     NbteTouchEvent ev[8];
-    int n = nbte_touch_poll(touch, ev, 8), down = 0;
+    int n = nbte_touch_poll(touch, ev, 8), active = 0;
     for (int i = 0; i < n; i++) {
-        if (ev[i].state != NBTE_TOUCH_DOWN) continue;
+        if (ev[i].state == NBTE_TOUCH_UP) { pressed = 0; continue; }
+        if (ev[i].state == NBTE_TOUCH_MOVE) {
+            if (pressed && screen->visible) swipe_scroll(&screen->canvas, m, start_y, ev[i].y, &done_rows);
+            active = 1;
+            continue;
+        }
         if (!screen->visible && text[0] && !has_line(text, "hide")) set_shown(screen, overlay, ready, 1);
         if (screen->visible) write_tap(&screen->canvas, m, ev[i].x, ev[i].y, pos);
-        down = 1;
+        start_y = ev[i].y, done_rows = 0, pressed = 1, active = 1;
     }
-    return down;
+    return active;
 }
 
 int main(int argc, char **argv) {

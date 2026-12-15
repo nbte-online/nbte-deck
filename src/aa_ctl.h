@@ -6,6 +6,8 @@
  *   apps   "Apps" (the app manager, opened by the Apps plugin): the apps installed on this unit (deck-qnx scans the
  *          plugins folder, aa_ctl_local); a card per app with Open, Update (when the catalog has a newer one), Remove
  *          (pressed twice) and Back. Its first tile "App Installer" turns the window into the store; Back returns.
+ *   home   the own main menu (T57, "aa open home"): the stock sections as tiles (ids "@<state>": a press asks the
+ *          plugin to open that HMI state, action OPEN with target "@20"), then the installed apps as in apps mode.
  *
  * deck-qnx owns this state; a plugin only forwards the controller ("aa open [apps] | close | back | ring N | press")
  * and the renderer (addapps-qnx) only draws the model text aa_ctl_model writes (format in aa_ui.h).
@@ -31,15 +33,16 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "aa_home.h"
 
 #define AA_CAT_CAP 8192
-#define AA_LOCAL_CAP 4096
+#define AA_LOCAL_CAP 8192
 #define AA_CONSENT_S 600
 #define AA_CONSENT_MAX 3
 #define AA_TABS 2
 
 enum { AA_CARD_NONE, AA_CARD_APP, AA_CARD_CONNECT };   /* card: the apps, one app's card, the Connect card */
-enum { AA_MODE_STORE, AA_MODE_APPS };
+enum { AA_MODE_STORE, AA_MODE_APPS, AA_MODE_HOME };   /* home: the own main menu (T57), see aa_ctl.c */
 /* action: for deck-qnx to do once, then set back to 0; OPEN / REMOVE name their app in target */
 enum { AA_ACT_NONE, AA_ACT_PAIR, AA_ACT_SETTINGS, AA_ACT_OPEN, AA_ACT_REMOVE };
 /* card buttons */
@@ -51,6 +54,7 @@ typedef struct {
     int open, card, sel, button, progress;   /* sel 0 = the first tile, apps from 1, tabs -2 / -1 (store);
                                               * button: index into aa_ctl_buttons; progress -1 = none */
     int mode, from_apps, tab, confirm;       /* confirm: Remove was pressed once on this card */
+    int apps_sel;                            /* the Apps row a store card opened from: Back returns to it */
     int action;
     char target[33];                         /* the app of action OPEN / REMOVE */
     char code[16];                           /* the Connect card: the web code deck-qnx shows, "" = none yet */
@@ -67,14 +71,21 @@ typedef struct {
     int restart;                             /* 0 nothing installed yet, 1 the restart row is offered, 2 pressed */
     int list_layout;                         /* the plain list instead of the icon grid (deck.conf addapps_view=list) */
     int online;                              /* deck-qnx: the sync with nbte.online works (before any catalog) */
+    int home;                                /* opened as the home screen: Back from the store returns to it */
+    int from_home;                           /* Apps opened from Home's "#apps" tile: Back returns to Home */
+    AaHome hm;                               /* Home's tiles (aa_home.h); deck-qnx loads and saves them */
 } AaCtl;
 
 void aa_ctl_init(AaCtl *a);
 /* One CATALOG chunk; 1 when the catalog is complete (and now shown), 0 while more is due, -1 on a bad chunk. */
 int aa_ctl_catalog(AaCtl *a, uint32_t offset, uint32_t total, const uint8_t *data, unsigned n);
-/* The installed apps for apps mode: lines "app <TAB> id <TAB> name <TAB> - <TAB> version" (summary and latest
- * come from the catalog when it names the app). */
+/* The installed apps for apps mode: lines "app <TAB> id <TAB> name <TAB> - <TAB> version [TAB count TAB reason]"
+ * Summary and latest come from the catalog when it names the app. */
 void aa_ctl_local(AaCtl *a, const char *lines);
+/* 1 for the apps Apps never lists as a row: Apps itself and App Installer */
+int aa_ctl_hidden_in_apps(const char *id);
+/* updates available for the installed apps, -1 before the catalog came */
+int aa_ctl_updates(const AaCtl *a);
 /* A screen command without the "aa " prefix: open [apps] | close | back | ring N | press | tap N | tapb K | tapback.
  * now: monotonic seconds. */
 void aa_ctl_command(AaCtl *a, const char *cmd, long now);
@@ -85,6 +96,8 @@ int aa_ctl_consents(AaCtl *a, const char *app, long now);
 int aa_ctl_community(const char *id);
 /* Rows of the shown list: the first tile, the apps of the shown tab / mode, then the restart row when offered. */
 int aa_ctl_rows(const AaCtl *a);
+/* Home's possible tiles now, "id <TAB> name" lines for aa_home_merge: the stock sections, Apps, the installed apps */
+int aa_ctl_home_available(const AaCtl *a, char *out, size_t n);
 /* 1 when the catalog names an account (the car is paired with one). */
 int aa_ctl_paired(const AaCtl *a);
 /* 1 once the site has answered: a catalog, or "no owner" (aa_ctl_no_owner). Until then the first tile is Settings. */

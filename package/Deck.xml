@@ -20,6 +20,74 @@
       <raAction id="584" />
       <raAction id="585" />
       <raAction id="586" />
+      <hmiAction id="535" target="500" />
+      <raAction id="2420" />
+      <raAction id="2421" />
+      <raAction id="2422" />
+      <raAction id="2423" />
+      <raAction id="2424" />
+      <raAction id="2425" />
+      <raAction id="2426" />
+      <raAction id="2427" />
+      <raAction id="2428" />
+      <raAction id="2429" />
+      <raAction id="2430" />
+      <raAction id="2431" />
+      <raAction id="2432" />
+      <raAction id="2433" />
+      <raAction id="2434" />
+      <raAction id="2435" />
+      <raAction id="2436" />
+      <raAction id="2008" />
+      <raAction id="2009" />
+      <raAction id="2010" />
+      <raAction id="2011" />
+      <raAction id="2012" />
+      <raAction id="2040" />
+      <raAction id="2041" />
+      <raAction id="2042" />
+      <raAction id="2043" />
+      <raAction id="2044" />
+      <raAction id="2072" />
+      <raAction id="2073" />
+      <raAction id="2074" />
+      <raAction id="2075" />
+      <raAction id="2076" />
+      <raAction id="2104" />
+      <raAction id="2105" />
+      <raAction id="2106" />
+      <raAction id="2107" />
+      <raAction id="2108" />
+      <raAction id="2136" />
+      <raAction id="2137" />
+      <raAction id="2138" />
+      <raAction id="2139" />
+      <raAction id="2140" />
+      <raAction id="2168" />
+      <raAction id="2169" />
+      <raAction id="2170" />
+      <raAction id="2171" />
+      <raAction id="2172" />
+      <raAction id="2200" />
+      <raAction id="2201" />
+      <raAction id="2202" />
+      <raAction id="2203" />
+      <raAction id="2204" />
+      <raAction id="2232" />
+      <raAction id="2233" />
+      <raAction id="2234" />
+      <raAction id="2235" />
+      <raAction id="2236" />
+      <raAction id="2264" />
+      <raAction id="2265" />
+      <raAction id="2266" />
+      <raAction id="2267" />
+      <raAction id="2268" />
+      <raAction id="2296" />
+      <raAction id="2297" />
+      <raAction id="2298" />
+      <raAction id="2299" />
+      <raAction id="2300" />
       <raAction id="641" />
       <raAction id="642" />
       <raAction id="620" />
@@ -34,7 +102,151 @@
       <raAction id="629" />
     </actions>
     <models>
+      <raBoolModel id="2440" />
+      <raDataModel id="2460" />
+      <raBoolModel id="2441" />
+      <raDataModel id="2461" />
+      <raBoolModel id="2442" />
+      <raDataModel id="2462" />
+      <raBoolModel id="2443" />
+      <raDataModel id="2463" />
+      <raBoolModel id="2444" />
+      <raDataModel id="2464" />
+      <raBoolModel id="2445" />
+      <raDataModel id="2465" />
+      <raBoolModel id="2446" />
+      <raDataModel id="2466" />
+      <raBoolModel id="2447" />
+      <raDataModel id="2467" />
+      <raBoolModel id="2448" />
+      <raDataModel id="2468" />
+      <raBoolModel id="2449" />
+      <raDataModel id="2469" />
+      <raBoolModel id="2450" />
+      <raDataModel id="2470" />
+      <raBoolModel id="2451" />
+      <raDataModel id="2471" />
+      <raBoolModel id="2452" />
+      <raDataModel id="2472" />
+      <raBoolModel id="2453" />
+      <raDataModel id="2473" />
+      <raBoolModel id="2454" />
+      <raDataModel id="2474" />
+      <raBoolModel id="2455" />
+      <raDataModel id="2475" />
+      <raBoolModel id="2456" />
+      <raDataModel id="2476" />
       <raDataModel id="611" />
+      <raDataModel id="2001" />
+      <raBoolModel id="2014" />
+      <raDataModel id="2020" />
+      <raBoolModel id="2015" />
+      <raDataModel id="2021" />
+      <raBoolModel id="2016" />
+      <raDataModel id="2022" />
+      <raBoolModel id="2017" />
+      <raDataModel id="2023" />
+      <raBoolModel id="2018" />
+      <raDataModel id="2024" />
+      <raDataModel id="2033" />
+      <raBoolModel id="2046" />
+      <raDataModel id="2052" />
+      <raBoolModel id="2047" />
+      <raDataModel id="2053" />
+      <raBoolModel id="2048" />
+      <raDataModel id="2054" />
+      <raBoolModel id="2049" />
+      <raDataModel id="2055" />
+      <raBoolModel id="2050" />
+      <raDataModel id="2056" />
+      <raDataModel id="2065" />
+      <raBoolModel id="2078" />
+      <raDataModel id="2084" />
+      <raBoolModel id="2079" />
+      <raDataModel id="2085" />
+      <raBoolModel id="2080" />
+      <raDataModel id="2086" />
+      <raBoolModel id="2081" />
+      <raDataModel id="2087" />
+      <raBoolModel id="2082" />
+      <raDataModel id="2088" />
+      <raDataModel id="2097" />
+      <raBoolModel id="2110" />
+      <raDataModel id="2116" />
+      <raBoolModel id="2111" />
+      <raDataModel id="2117" />
+      <raBoolModel id="2112" />
+      <raDataModel id="2118" />
+      <raBoolModel id="2113" />
+      <raDataModel id="2119" />
+      <raBoolModel id="2114" />
+      <raDataModel id="2120" />
+      <raDataModel id="2129" />
+      <raBoolModel id="2142" />
+      <raDataModel id="2148" />
+      <raBoolModel id="2143" />
+      <raDataModel id="2149" />
+      <raBoolModel id="2144" />
+      <raDataModel id="2150" />
+      <raBoolModel id="2145" />
+      <raDataModel id="2151" />
+      <raBoolModel id="2146" />
+      <raDataModel id="2152" />
+      <raDataModel id="2161" />
+      <raBoolModel id="2174" />
+      <raDataModel id="2180" />
+      <raBoolModel id="2175" />
+      <raDataModel id="2181" />
+      <raBoolModel id="2176" />
+      <raDataModel id="2182" />
+      <raBoolModel id="2177" />
+      <raDataModel id="2183" />
+      <raBoolModel id="2178" />
+      <raDataModel id="2184" />
+      <raDataModel id="2193" />
+      <raBoolModel id="2206" />
+      <raDataModel id="2212" />
+      <raBoolModel id="2207" />
+      <raDataModel id="2213" />
+      <raBoolModel id="2208" />
+      <raDataModel id="2214" />
+      <raBoolModel id="2209" />
+      <raDataModel id="2215" />
+      <raBoolModel id="2210" />
+      <raDataModel id="2216" />
+      <raDataModel id="2225" />
+      <raBoolModel id="2238" />
+      <raDataModel id="2244" />
+      <raBoolModel id="2239" />
+      <raDataModel id="2245" />
+      <raBoolModel id="2240" />
+      <raDataModel id="2246" />
+      <raBoolModel id="2241" />
+      <raDataModel id="2247" />
+      <raBoolModel id="2242" />
+      <raDataModel id="2248" />
+      <raDataModel id="2257" />
+      <raBoolModel id="2270" />
+      <raDataModel id="2276" />
+      <raBoolModel id="2271" />
+      <raDataModel id="2277" />
+      <raBoolModel id="2272" />
+      <raDataModel id="2278" />
+      <raBoolModel id="2273" />
+      <raDataModel id="2279" />
+      <raBoolModel id="2274" />
+      <raDataModel id="2280" />
+      <raDataModel id="2289" />
+      <raBoolModel id="2302" />
+      <raDataModel id="2308" />
+      <raBoolModel id="2303" />
+      <raDataModel id="2309" />
+      <raBoolModel id="2304" />
+      <raDataModel id="2310" />
+      <raBoolModel id="2305" />
+      <raDataModel id="2311" />
+      <raBoolModel id="2306" />
+      <raDataModel id="2312" />
       <raDataModel id="612" />
       <raDataModel id="613" />
       <raDataModel id="614" />
@@ -65,6 +277,10 @@
       <!-- Add apps (src/deck_app.cpp aaNavPoll): a card opens state 712 over 710, so the HMI Back key leaves it -->
       <focusEvent id="61" target="712" />
       <focusEvent id="62" target="710" />
+      <!-- Options > Contents of main menu opens state 500 (src/deck_app.cpp openContents) -->
+      <focusEvent id="63" target="500" />
+      <!-- ConnectedDrive card: every declared variant, opened by its group's "Other cards" row (more than fit) -->
+      <focusEvent id="64" target="520" />
     </events>
     <hmiStates>
       <hmiState id="650" text="App Installer">
@@ -79,6 +295,7 @@
           <button id="683" action="601" text="Pair new device" />
           <button id="686" action="606" text="Status" />
           <button id="689" action="609" text="Widget tile" />
+          <button id="536" action="535" text="Contents of main menu" />
           <button id="685" action="605" text="How to" />
           <button id="684" action="604" text="Forget all devices" />
           <label id="678" model="618" text="App Installer"><properties><property id="2" value="false"/></properties></label>
@@ -120,6 +337,74 @@
           <list id="713" model="640" action="641" selectAction="642" />
         </components>
       </hmiState>
+      <!-- Contents of main menu (T57): group g = a card (label 2000+32g), radio r = its variant or Hide
+           (radiobutton 2002+32g+r, raAction +8, raBoolModel +14 the mark, raDataModel +20 the text). Five rows a
+           group: the HMI shows only the first 63 components of a state, 10 groups of 1 + 5 stay under it. Rows of absent
+           cards are hidden: they stay at the end, as the list shows nothing after a hidden group. -->
+      <hmiState id="500" text="Contents of main menu">
+        <components>
+          <label id="2000" model="2001" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2002" action="2008" model="2014" textModel="2020" text=" " />
+          <radiobutton id="2003" action="2009" model="2015" textModel="2021" text=" " />
+          <radiobutton id="2004" action="2010" model="2016" textModel="2022" text=" " />
+          <radiobutton id="2005" action="2011" model="2017" textModel="2023" text=" " />
+          <radiobutton id="2006" action="2012" model="2018" textModel="2024" text=" " />
+          <label id="2032" model="2033" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2034" action="2040" model="2046" textModel="2052" text=" " />
+          <radiobutton id="2035" action="2041" model="2047" textModel="2053" text=" " />
+          <radiobutton id="2036" action="2042" model="2048" textModel="2054" text=" " />
+          <radiobutton id="2037" action="2043" model="2049" textModel="2055" text=" " />
+          <radiobutton id="2038" action="2044" model="2050" textModel="2056" text=" " />
+          <label id="2064" model="2065" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2066" action="2072" model="2078" textModel="2084" text=" " />
+          <radiobutton id="2067" action="2073" model="2079" textModel="2085" text=" " />
+          <radiobutton id="2068" action="2074" model="2080" textModel="2086" text=" " />
+          <radiobutton id="2069" action="2075" model="2081" textModel="2087" text=" " />
+          <radiobutton id="2070" action="2076" model="2082" textModel="2088" text=" " />
+          <label id="2096" model="2097" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2098" action="2104" model="2110" textModel="2116" text=" " />
+          <radiobutton id="2099" action="2105" model="2111" textModel="2117" text=" " />
+          <radiobutton id="2100" action="2106" model="2112" textModel="2118" text=" " />
+          <radiobutton id="2101" action="2107" model="2113" textModel="2119" text=" " />
+          <radiobutton id="2102" action="2108" model="2114" textModel="2120" text=" " />
+          <label id="2128" model="2129" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2130" action="2136" model="2142" textModel="2148" text=" " />
+          <radiobutton id="2131" action="2137" model="2143" textModel="2149" text=" " />
+          <radiobutton id="2132" action="2138" model="2144" textModel="2150" text=" " />
+          <radiobutton id="2133" action="2139" model="2145" textModel="2151" text=" " />
+          <radiobutton id="2134" action="2140" model="2146" textModel="2152" text=" " />
+          <label id="2160" model="2161" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2162" action="2168" model="2174" textModel="2180" text=" " />
+          <radiobutton id="2163" action="2169" model="2175" textModel="2181" text=" " />
+          <radiobutton id="2164" action="2170" model="2176" textModel="2182" text=" " />
+          <radiobutton id="2165" action="2171" model="2177" textModel="2183" text=" " />
+          <radiobutton id="2166" action="2172" model="2178" textModel="2184" text=" " />
+          <label id="2192" model="2193" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2194" action="2200" model="2206" textModel="2212" text=" " />
+          <radiobutton id="2195" action="2201" model="2207" textModel="2213" text=" " />
+          <radiobutton id="2196" action="2202" model="2208" textModel="2214" text=" " />
+          <radiobutton id="2197" action="2203" model="2209" textModel="2215" text=" " />
+          <radiobutton id="2198" action="2204" model="2210" textModel="2216" text=" " />
+          <label id="2224" model="2225" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2226" action="2232" model="2238" textModel="2244" text=" " />
+          <radiobutton id="2227" action="2233" model="2239" textModel="2245" text=" " />
+          <radiobutton id="2228" action="2234" model="2240" textModel="2246" text=" " />
+          <radiobutton id="2229" action="2235" model="2241" textModel="2247" text=" " />
+          <radiobutton id="2230" action="2236" model="2242" textModel="2248" text=" " />
+          <label id="2256" model="2257" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2258" action="2264" model="2270" textModel="2276" text=" " />
+          <radiobutton id="2259" action="2265" model="2271" textModel="2277" text=" " />
+          <radiobutton id="2260" action="2266" model="2272" textModel="2278" text=" " />
+          <radiobutton id="2261" action="2267" model="2273" textModel="2279" text=" " />
+          <radiobutton id="2262" action="2268" model="2274" textModel="2280" text=" " />
+          <label id="2288" model="2289" text=" "><properties><property id="2" value="false"/></properties></label>
+          <radiobutton id="2290" action="2296" model="2302" textModel="2308" text=" " />
+          <radiobutton id="2291" action="2297" model="2303" textModel="2309" text=" " />
+          <radiobutton id="2292" action="2298" model="2304" textModel="2310" text=" " />
+          <radiobutton id="2293" action="2299" model="2305" textModel="2311" text=" " />
+          <radiobutton id="2294" action="2300" model="2306" textModel="2312" text=" " />
+        </components>
+      </hmiState>
       <!-- the home tile that shows plugin widgets (sdk nbte_tilestate.hpp): one row per tile, "(*)" marks the chosen
            one; a press saves it and moves the widgets at once -->
       <hmiState id="580" parentId="650" text="Widget tile">
@@ -141,6 +426,29 @@
           <label id="695" text="4. Install from the device," />
           <label id="696" text="   Approve here" />
           <label id="697" text="5. Restart iDrive" />
+        </components>
+      </hmiState>
+      <!-- ConnectedDrive card (T57): radiobutton 2400+r, raAction 2420+r, raBoolModel 2440+r, raDataModel 2460+r;
+           row 0 the stock ConnectedDrive, then every variant an app declares (src/deck_app.cpp showDriveList) -->
+      <hmiState id="520" text="ConnectedDrive card">
+        <components>
+          <radiobutton id="2400" action="2420" model="2440" textModel="2460" text=" " />
+          <radiobutton id="2401" action="2421" model="2441" textModel="2461" text=" " />
+          <radiobutton id="2402" action="2422" model="2442" textModel="2462" text=" " />
+          <radiobutton id="2403" action="2423" model="2443" textModel="2463" text=" " />
+          <radiobutton id="2404" action="2424" model="2444" textModel="2464" text=" " />
+          <radiobutton id="2405" action="2425" model="2445" textModel="2465" text=" " />
+          <radiobutton id="2406" action="2426" model="2446" textModel="2466" text=" " />
+          <radiobutton id="2407" action="2427" model="2447" textModel="2467" text=" " />
+          <radiobutton id="2408" action="2428" model="2448" textModel="2468" text=" " />
+          <radiobutton id="2409" action="2429" model="2449" textModel="2469" text=" " />
+          <radiobutton id="2410" action="2430" model="2450" textModel="2470" text=" " />
+          <radiobutton id="2411" action="2431" model="2451" textModel="2471" text=" " />
+          <radiobutton id="2412" action="2432" model="2452" textModel="2472" text=" " />
+          <radiobutton id="2413" action="2433" model="2453" textModel="2473" text=" " />
+          <radiobutton id="2414" action="2434" model="2454" textModel="2474" text=" " />
+          <radiobutton id="2415" action="2435" model="2455" textModel="2475" text=" " />
+          <radiobutton id="2416" action="2436" model="2456" textModel="2476" text=" " />
         </components>
       </hmiState>
     </hmiStates>

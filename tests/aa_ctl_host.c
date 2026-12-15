@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "aa_ctl.h"
+#include "aa_ui.h"
 #include "aa_version.h"
 
 static int failures;
@@ -129,9 +130,26 @@ static void test_tabs_and_taps(AaCtl *a) {
     a->action = AA_ACT_NONE;
 }
 
-static void test_apps_mode(AaCtl *a) {
-    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
+static void test_attention(AaCtl *a) {
+    static AaModel m;
+    static char model[16384];
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\t1\tSetup\napp\tHeroSwap\tHero\t-\t1.0.0\t99\tFix it\n");
     aa_ctl_command(a, "open apps", 0);
+    aa_ctl_model(a, model, sizeof model);
+    aa_parse(&m, model);
+    CHECK(aa_ctl_updates(a) == 1);
+    CHECK(aa_badge_count(&m.apps[0]) == 1 && !strcmp(m.apps[0].reason, "Setup"));
+    CHECK(aa_badge_count(&m.apps[1]) == 100 && !strcmp(m.apps[1].reason, "Fix it"));
+    aa_parse(&m, CATALOG);
+    CHECK(aa_badge_count(&m.apps[0]) == 0 && aa_state(&m.apps[0]) == AA_UPDATE);
+}
+
+static void test_apps_mode(AaCtl *a) {
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
+    aa_ctl_local(a, "app\tApps\tApps\t-\t0.4.2\napp\tDeck\tApp Installer\t-\t1.7.0\n"
+                    "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
+    aa_ctl_command(a, "open apps", 0);
+    CHECK(!has(a, "app\tApps\t") && !has(a, "app\tDeck\t"));   /* Apps itself and App Installer: no rows */
     CHECK(a->mode == AA_MODE_APPS && aa_ctl_count(a) == 3 && has(a, "mode\tapps\n") && !has(a, "tabs\t"));
     CHECK(has(a, "app\tRCDash\tDash\tdash\t-\t2.0.0\t\t\n"));     /* an official app not installed: after, to get */
     CHECK(!has(a, "app\tnf-aa\t"));                       /* community apps stay in the store */
@@ -139,7 +157,7 @@ static void test_apps_mode(AaCtl *a) {
     aa_ctl_command(a, "ring -3", 0);
     CHECK(a->sel == 0);                                  /* no tabs here */
     aa_ctl_command(a, "tap 1", 0);                       /* an installed app opens at once */
-    CHECK(a->action == AA_ACT_OPEN && !a->open && !strcmp(a->target, "Deck") && !a->card);
+    CHECK(a->action == AA_ACT_OPEN && !a->open && !strcmp(a->target, "Weather") && !a->card);
     a->action = AA_ACT_NONE;
     aa_ctl_command(a, "open apps:HeroSwap", 0);          /* Apps found no screen: the store's card */
     CHECK(a->mode == AA_MODE_STORE && a->card && aa_ctl_level(a) == 2);
@@ -151,23 +169,28 @@ static void test_apps_mode(AaCtl *a) {
     CHECK(a->action == AA_ACT_REMOVE && !strcmp(a->target, "HeroSwap") && !a->card && a->mode == AA_MODE_APPS);
     a->action = AA_ACT_NONE;
     aa_ctl_command(a, "open apps:HeroSwap", 0);
-    aa_ctl_command(a, "back", 0);                        /* Back: straight to Apps */
-    CHECK(a->mode == AA_MODE_APPS && !a->card && aa_ctl_level(a) == 0);
+    aa_ctl_command(a, "back", 0);                        /* Back: straight to Apps, on HeroSwap's row */
+    CHECK(a->mode == AA_MODE_APPS && !a->card && aa_ctl_level(a) == 0 && a->sel == 2);
     aa_ctl_command(a, "open apps", 0);
     aa_ctl_command(a, "tap 3", 0);                       /* RCDash, not installed: the store's card, Install */
     CHECK(a->mode == AA_MODE_STORE && has(a, "buttons\tInstall\tBack\n"));
     a->button = AA_BUTTON_LAST;                          /* what deck-qnx sets when an install ends */
-    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n"
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n"
                     "app\tRCDash\tDash\t-\t2.0.0\n");
     CHECK(has(a, "button\t2\n") && has(a, "buttons\tOpen\tRemove\tBack\n"));   /* Back, not Remove */
     aa_ctl_command(a, "ring -1", 0);
     CHECK(a->button == 1);
     aa_ctl_command(a, "back", 0);
     CHECK(a->mode == AA_MODE_APPS);
-    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
-    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\n");
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\n");
     CHECK(aa_ctl_count(a) == 3 && has(a, "app\tHeroSwap\tHero\tswap\t-\t1.1.0\t\t\n"));   /* removed: to get */
+    aa_ctl_command(a, "open apps @2", 0);                /* Back from an app: the HMI list is still on row 2 */
+    CHECK(a->mode == AA_MODE_APPS && a->sel == 2);
+    aa_ctl_command(a, "open apps @99", 0);
+    CHECK(a->sel == aa_ctl_rows(a) - 1);
     aa_ctl_command(a, "open apps", 0);
+    CHECK(a->sel == 0);
     aa_ctl_command(a, "press", 0);                       /* the first tile: the store, in the same window */
     CHECK(a->mode == AA_MODE_STORE && a->from_apps && aa_ctl_level(a) == 1 && !strcmp(a->want, "catalog"));
     aa_ctl_command(a, "tap 1", 0);
@@ -175,6 +198,55 @@ static void test_apps_mode(AaCtl *a) {
     aa_ctl_command(a, "back", 0);
     aa_ctl_command(a, "back", 0);                        /* Back from the store: the apps again */
     CHECK(a->mode == AA_MODE_APPS && aa_ctl_level(a) == 0);
+    aa_ctl_command(a, "close", 0);
+}
+
+/* the own main menu (T57): the stock sections, Apps, the installed apps; a section press opens its HMI state */
+static void test_home_mode(AaCtl *a) {
+    static char avail[2048], saved[2048];
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tDeck\tApp Installer\t-\t1.6.12\n");
+    aa_ctl_home_available(a, avail, sizeof avail);
+    CHECK(strstr(avail, "@20\tMedia/Radio\n") && strstr(avail, "#apps\tApps\n") && strstr(avail, "Weather\tWeather\n"));
+    CHECK(!strstr(avail, "HeroSwap"));                   /* not installed: only Apps lists it to get */
+    aa_home_load(&a->hm, "Weather\ton\tbig\n@40\toff\tsmall\nGone\ton\tsmall\n");
+    aa_home_merge(&a->hm, avail);
+    CHECK(a->hm.dirty && !strcmp(a->hm.t[0].id, "Weather") && a->hm.t[0].size == AA_SIZE_BIG);
+    CHECK(aa_home_rows(&a->hm) == a->hm.n - 1);          /* Navigation hidden, "Gone" dropped */
+    aa_ctl_command(a, "open home", 0);
+    CHECK(a->mode == AA_MODE_HOME && a->home && a->sel == 0 && has(a, "mode\thome\n"));
+    CHECK(has(a, "htile\tWeather\tWeather\tbig\t1\t") && !has(a, "htile\t@40\t"));
+    aa_ctl_command(a, "tap 2", 0);                       /* Weather, Media, Communication */
+    CHECK(a->action == AA_ACT_OPEN && !strcmp(a->target, "@30") && !a->open);
+    a->action = AA_ACT_NONE;
+    aa_ctl_command(a, "open home", 0);
+    aa_ctl_command(a, "edit", 0);                        /* MENU again: arranging, every tile listed */
+    CHECK(a->hm.edit == AA_EDIT_ARRANGE && has(a, "htile\t@40\tNavigation\tsmall\t0\t") && aa_ctl_level(a) == 1);
+    aa_ctl_command(a, "ring 1", 0);                      /* Navigation (hidden), right after Weather */
+    aa_ctl_command(a, "press", 0);
+    CHECK(a->hm.card && has(a, "buttons\tMove\tShow\tSize: small\tDone\n") && aa_ctl_level(a) == 2);
+    aa_ctl_command(a, "tapb 1", 0);                      /* Show */
+    CHECK(a->hm.t[aa_home_index(&a->hm, a->sel)].on);
+    aa_ctl_command(a, "tapb 2", 0);                      /* Size: wide */
+    CHECK(a->hm.t[aa_home_index(&a->hm, a->sel)].size == AA_SIZE_WIDE);
+    aa_ctl_command(a, "tapb 0", 0);                      /* Move: the knob carries it up to the top */
+    CHECK(a->hm.edit == AA_EDIT_MOVE && !a->hm.card);
+    aa_ctl_command(a, "ring -1", 0);
+    CHECK(a->sel == 0 && !strcmp(a->hm.t[0].id, "@40"));
+    aa_ctl_command(a, "press", 0);                       /* put down */
+    CHECK(a->hm.edit == AA_EDIT_ARRANGE);
+    aa_ctl_command(a, "back", 0);
+    CHECK(a->hm.edit == AA_EDIT_OFF && aa_ctl_level(a) == 0);
+    aa_home_save(&a->hm, saved, sizeof saved);
+    CHECK(!strncmp(saved, "@40\ton\twide\nWeather\ton\tbig\n", 27));
+    for (int r = 0; r < aa_ctl_rows(a); r++)            /* the Apps tile: Apps in the same window, Back home */
+        if (!strcmp(a->hm.t[aa_home_index(&a->hm, r)].id, "#apps")) a->sel = r;
+    int apps_row = a->sel;
+    aa_ctl_command(a, "press", 0);
+    CHECK(a->mode == AA_MODE_APPS && aa_ctl_level(a) == 1);
+    aa_ctl_command(a, "back", 0);
+    CHECK(a->mode == AA_MODE_HOME && a->sel == apps_row && aa_ctl_level(a) == 0);
+    aa_ctl_command(a, "open apps", 0);
+    CHECK(a->mode == AA_MODE_APPS && !a->home);
     aa_ctl_command(a, "close", 0);
 }
 
@@ -208,7 +280,9 @@ int main(void) {
     a.restart = 0;
     a.progress = -1;
     test_tabs_and_taps(&a);
+    test_attention(&a);
     test_apps_mode(&a);
+    test_home_mode(&a);
     if (failures) return 1;
     printf("aa_ctl ok\n");
     return 0;

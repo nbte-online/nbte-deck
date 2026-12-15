@@ -7,6 +7,7 @@
 #include "qnxmini.h"
 #else
 #include <string.h>
+#include <stdio.h>
 #endif
 
 /* site palette (cloud/web-src/src/style.css) */
@@ -54,6 +55,10 @@ void aa_parse(AaModel *m, const char *text) {
             a->good = to_int(val);
             p = field(p, val, sizeof val);
             a->bad = to_int(val);
+            p = field(p, val, sizeof val);
+            if (val[0] >= '1' && val[0] <= '9' && (!val[1] || (val[1] >= '0' && val[1] <= '9' && !val[2])))
+                a->attention = to_int(val);
+            if (a->attention) p = field(p, a->reason, sizeof a->reason);
         } else if (!strcmp(key, "tabs")) {
             for (m->ntabs = 0; m->ntabs < AA_MAX_TABS && *p && *p != '\n'; m->ntabs++)
                 p = field(p, m->tabs[m->ntabs], sizeof m->tabs[0]);
@@ -77,7 +82,7 @@ void aa_parse(AaModel *m, const char *text) {
             else if (!strcmp(key, "button")) m->button = to_int(val);
             else if (!strcmp(key, "progress")) m->progress = to_int(val);
             else if (!strcmp(key, "restart")) m->restart = to_int(val);
-            else if (!strcmp(key, "mode")) m->apps_mode = !strcmp(val, "apps");
+            else if (!strcmp(key, "mode")) m->apps_mode = !strcmp(val, "apps") ? 1 : !strcmp(val, "home") ? 2 : 0;
             else if (!strcmp(key, "tab")) m->tab = to_int(val);
         }
         while (*p && *p != '\n') p++;
@@ -229,6 +234,25 @@ static void header(NbteCanvas *c, NbteFont *f, const AaModel *m, const char *tit
     }
 }
 
+/* An update alone keeps its blue arrow. */
+int aa_badge_count(const AaApp *a) {
+    return a->attention ? a->attention + (aa_state(a) == AA_UPDATE) : 0;
+}
+
+static void apps_label(const AaApp *a, char *out, int cap, NbteColor *col) {
+    int count = aa_badge_count(a);
+    if (count) {
+        snprintf(out, cap, count == 1 ? "1 action waiting" : "%d actions waiting", count);
+        *col = C_WARN;
+        return;
+    }
+    const char *s = aa_state(a) == AA_UPDATE ? "Update available" : "";
+    int n = 0;
+    while (s[n] && n < cap - 1) { out[n] = s[n]; n++; }
+    out[n] = 0;
+    *col = C_LINK;
+}
+
 static void state_label(const AaApp *a, char *out, int cap, NbteColor *col) {
     int st = aa_state(a);
     const char *word = st == AA_UPDATE ? "Update to " : st == AA_INSTALLED ? "Installed " : "Get ";
@@ -243,12 +267,12 @@ static void state_label(const AaApp *a, char *out, int cap, NbteColor *col) {
 /* the first tile: Connect when the site says the car has no account, else Settings (the App Installer's own screen) */
 static int connect_lead(const AaModel *m) { return !m->apps_mode && !m->account[0] && !m->link[0]; }
 static const char *lead_name(const AaModel *m) {
-    return m->apps_mode ? "Get apps" : connect_lead(m) ? "Connect" : "Settings";
+    return m->apps_mode ? "App Installer" : connect_lead(m) ? "Connect" : "Settings";
 }
 static const char *lead_note(const AaModel *m) {
     return m->apps_mode ? "New apps and updates" : connect_lead(m) ? "Link this car to nbte.online" : "Pairing, devices, status";
 }
-static const char *title_of(const AaModel *m) { return m->apps_mode ? "Apps" : "Add apps"; }
+static const char *title_of(const AaModel *m) { return m->apps_mode == 2 ? "Home" : m->apps_mode ? "Apps" : "Add apps"; }
 static const char *empty_text(const AaModel *m) {
     if (m->apps_mode) return "No apps installed yet";
     if (m->ntabs && m->tab == 1) return "No community apps for this car yet";
@@ -296,7 +320,8 @@ static void list_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
         const AaApp *a = &m->apps[first + r - 1];
         char st[48];
         NbteColor sc;
-        state_label(a, st, sizeof st, &sc);
+        if (m->apps_mode) apps_label(a, st, sizeof st, &sc);
+        else state_label(a, st, sizeof st, &sc);
         int sw = text_w(c, f, st, 22);
         text_fit(c, f, U(c, 36), y + U(c, 32), a->name, 27, sel ? NBTE_RGB(255, 255, 255) : C_TEXT, c->w - sw - U(c, 110));
         text_fit(c, f, U(c, 36), y + U(c, 60), a->summary, 19, C_MUTED, c->w - sw - U(c, 110));
@@ -389,7 +414,18 @@ static void app_icon(NbteCanvas *c, NbteFont *f, int x, int y, int s, const AaAp
 }
 
 /* a small round badge on the icon's top-right corner: update (blue, arrow up) or installed (green, tick) */
-static void badge(NbteCanvas *c, int x, int y, int s, int st) {
+static void badge(NbteCanvas *c, NbteFont *f, int x, int y, int s, int st, int count) {
+    if (count) {
+        char digits[8];
+        snprintf(digits, sizeof digits, "%d", count);
+        int size = s * 540 / c->h / 4, width = text_w(c, f, digits, size);
+        int r = (width > U(c, size) ? width : U(c, size)) / 2 + U(c, 4);
+        int cx = x + s - r / 2, cy = y + r / 2;
+        nbte_disc(c, cx, cy, r + U(c, 3), NBTE_RGB(14, 14, 15));
+        nbte_disc(c, cx, cy, r, C_WARN);
+        text(c, f, cx - width / 2, cy + U(c, size) / 3, digits, size, NBTE_RGB(14, 14, 15));
+        return;
+    }
     if (st == AA_NOT_INSTALLED) return;
     int r = s * 15 / 100, cx = x + s - r / 2, cy = y + r / 2, w = r * 256 / 4;
     nbte_disc(c, cx, cy, r + U(c, 3), NBTE_RGB(14, 14, 15));
@@ -460,9 +496,12 @@ static void tile(NbteCanvas *c, NbteFont *f, const AaModel *m, int index, int x,
     } else {
         const AaApp *a = &m->apps[index - 1];
         app_icon(c, f, ix, iy, s, a);
-        badge(c, ix, iy, s, aa_state(a));
+        int st_now = aa_state(a);
+        if (m->apps_mode && st_now == AA_INSTALLED) st_now = AA_NOT_INSTALLED;
+        badge(c, f, ix, iy, s, st_now, aa_badge_count(a));
         rating(c, f, x + U(c, 12), y + U(c, 30), a, 17);
-        state_label(a, st, sizeof st, &sc);
+        if (m->apps_mode) apps_label(a, st, sizeof st, &sc);
+        else state_label(a, st, sizeof st, &sc);
         name = a->name, state = st;
     }
     int room = w - U(c, 24), nw = text_w(c, f, name, 24), sw = text_w(c, f, state, 19);
@@ -556,6 +595,7 @@ static void card_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     int rw = rating(c, f, tx, y + U(c, 76), a, 20);
     if (rw) text(c, f, tx + rw, y + U(c, 76), "on nbte.online", 18, C_MUTED);
     paragraph(c, f, x, y + U(c, 112), c->w * 2 / 5, a->summary, 22, 3);
+    if (a->reason[0]) text_fit(c, f, x, y + U(c, 214), a->reason, 22, C_WARN, c->w * 2 / 5);
     card_buttons(c, f, m, a);
     if (m->status[0] || m->error[0]) job_box(c, f, m, c->w * 9 / 20, y - U(c, 30), c->w * 11 / 20 - U(c, 36));
 }
