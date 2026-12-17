@@ -233,7 +233,8 @@ def render(apps):
         body.append(f"static const int16_t AA_GLYPH_{var}[] = {{\n    " + ",\n    ".join(rows) + "\n};")
     table = ["static const AaIcon AA_ICONS[] = {"]
     for name, (c0, c1), _ in apps:
-        table.append(f'    {{"{name}", 0x{c0[1:].upper()}, 0x{c1[1:].upper()}, AA_GLYPH_{re.sub(r"\W", "_", name)}}},')
+        var = re.sub(r"\W", "_", name)
+        table.append(f'    {{"{name}", 0x{c0[1:].upper()}, 0x{c1[1:].upper()}, AA_GLYPH_{var}}},')
     table.append("};")
     return "\n".join(head + body + [""] + table + ["", "#endif", ""])
 

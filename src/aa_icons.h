@@ -103,6 +103,18 @@ static const int16_t AA_GLYPH_UiLab[] = {
 static const int16_t AA_GLYPH_Diag[] = {
     48, 192, 112, 192, 144, 112, 208, 272, 240, 192, 336, 192, -1, -2
 };
+static const int16_t AA_GLYPH_Browser[] = {
+    336, 192, 331, 229, 317, 264, 294, 294, 264, 317, 229, 331, 192, 336, 155, 331,
+    120, 317, 90, 294, 67, 264, 53, 229, 48, 192, 53, 155, 67, 120, 90, 90,
+    120, 67, 155, 53, 192, 48, 229, 53, 264, 67, 294, 90, 317, 120, 331, 155,
+    336, 192, -1, 48, 192, 336, 192, -1, 192, 48, 225, 101, 242, 161, 242, 223,
+    225, 283, 192, 336, -1, 192, 48, 159, 101, 142, 161, 142, 223, 159, 283, 192,
+    336, -1, -2
+};
+static const int16_t AA_GLYPH_Telegram[] = {
+    336, 64, 48, 176, 144, 216, 304, 112, 176, 240, 192, 320, 240, 256, 304, 304,
+    336, 64, -1, -2
+};
 static const int16_t AA_GLYPH__restart[] = {
     328, 192, 323, 227, 310, 260, 288, 288, 260, 310, 227, 324, 192, 328, 157, 324,
     124, 310, 96, 289, 74, 261, 61, 228, 56, 193, 61, 157, 74, 125, 96, 96,
@@ -190,6 +202,8 @@ static const AaIcon AA_ICONS[] = {
     {"PlayNav", 0x3C7BF0, 0x1A9E5C, AA_GLYPH_PlayNav},
     {"UiLab", 0xB05CE8, 0x4E1A7A, AA_GLYPH_UiLab},
     {"Diag", 0x5C6470, 0x22262C, AA_GLYPH_Diag},
+    {"Browser", 0x4F7CF2, 0x1F3A8A, AA_GLYPH_Browser},
+    {"Telegram", 0x3AA8E8, 0x1B5E9C, AA_GLYPH_Telegram},
     {"_restart", 0x5C6470, 0x22262C, AA_GLYPH__restart},
     {"_settings", 0x5C6470, 0x22262C, AA_GLYPH__settings},
     {"_connect", 0x2B95FF, 0x1452A8, AA_GLYPH__connect},

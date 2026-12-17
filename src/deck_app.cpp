@@ -6,7 +6,7 @@
 // daemon if it is not running (detached, own process group; it exits by itself after 30 idle minutes).
 //
 // Daemon <-> screen: /dev/shmem/nbtdeck/screen.txt ("id=N" + 7 lines, N = pending request or 0) and
-// /dev/shmem/nbtdeck/cmd (this library writes: pair | approve N | deny N | forget).
+// /dev/shmem/nbtdeck/cmd (this library writes: pair | approve N | deny N | cancel N | forget).
 // Approve sends the id of the request that is ON the screen (from the text last shown), never a newer one.
 //
 // ids shared with Deck.xml:
@@ -41,7 +41,7 @@
 #include "nbte_hmiscan.hpp"
 #include "nbte_tilestate.hpp"
 
-#define DECK_APP_VERSION "1.6.19"
+#define DECK_APP_VERSION "1.6.20"
 
 namespace {
 
@@ -49,6 +49,7 @@ const unsigned kMainState = 650;
 const unsigned kActPair = 601, kActApprove = 602, kActDeny = 603, kActForget = 604;
 const unsigned kLineModel0 = 611, kLineCount = 7, kStatusModel = 618;
 const unsigned kMainLabel0 = 672, kFirstMainLine = 1, kMainLines = 3;   // labels of lines 2..4 on the main screen
+const unsigned kActCancelTransfer = 610, kCancelTransferButton = 679;
 const unsigned kApproveButton = 681, kDenyButton = 682;
 const unsigned kReviewButton = 687, kQueueHeaderModel = 619, kQueueRowButton0 = 700, kQueueRowModel0 = 630;
 const unsigned kActQueueRow0 = 620, kActQueueApprove = 628, kActQueueCancel = 629, kQueueMax = 8;
@@ -67,6 +68,7 @@ bool g_polling;
 unsigned g_polls;
 char g_shown[2048];
 unsigned g_queueRows = 99;                       // rows shown on the queue screen (99 = not set up yet)
+unsigned g_transferId;
 unsigned g_shownId;                              // pending request id in the text on the screen now
 long g_forgetArmed;
 long g_statusUntil;
@@ -121,6 +123,9 @@ void showText(bmw::PluginApp* app, const char* text) {
         if (i >= kFirstMainLine && i < kFirstMainLine + kMainLines)
             setVisible(app, kMainLabel0 + i - kFirstMainLine, j != 0);
     }
+    const char* transfer = strstr(text, "\ntransfer=");
+    g_transferId = transfer ? (unsigned)strtol(transfer + 10, 0, 10) : 0;
+    setVisible(app, kCancelTransferButton, g_transferId != 0);
     setVisible(app, kApproveButton, g_shownId != 0);
     setVisible(app, kDenyButton, g_shownId != 0);
     // queue rows after the 7 lines: "q=N" then "keep|text"
@@ -254,6 +259,15 @@ void decide(bool approve) {
     snprintf(cmd, sizeof cmd, "%s %u", approve ? "approve" : "deny", g_shownId);
     if (sendCmd(cmd)) setStatus(g_live, approve ? "Approved - working..." : "Denied", 6);
     startPolling(g_live);
+}
+
+bool onCancelTransfer(void*, const bmw::Parcel&) {
+    if (!g_live || !g_transferId) return true;
+    char cmd[32];
+    snprintf(cmd, sizeof cmd, "cancel %u", g_transferId);
+    if (sendCmd(cmd)) setStatus(g_live, "Cancelling transfer...", 2);
+    startPolling(g_live);
+    return true;
 }
 
 bool onApprove(void*, const bmw::Parcel&) { decide(true); return true; }
@@ -1785,6 +1799,7 @@ bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
     addAction(self, kActPair, &onPair);
     addAction(self, kActApprove, &onApprove);
+    addAction(self, kActCancelTransfer, &onCancelTransfer);
     addAction(self, kActDeny, &onDeny);
     addAction(self, kActForget, &onForget);
     addAction(self, kActQueueApprove, &onApprove);

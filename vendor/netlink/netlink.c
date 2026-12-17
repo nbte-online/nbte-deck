@@ -9,7 +9,7 @@
  *   4. HTTP   - GET http://ip-api.com/json (public IP + IP location); plain HTTP, the head unit has no usable TLS setup
  * Location: lat/lon from netlink.conf (manual) > gps_file (NMEA $xxRMC/$xxGGA or "lat,lon") > IP geolocation.
  * Weather: http://api.open-meteo.com (no key), fallback http://wttr.in. Coordinates go out rounded to 0.01 deg.
- * The check itself writes nothing to the car or its buses. Setup (nl_setup_run.c, the four internet paths chosen on
+ * The check itself writes nothing to the car or its buses. Setup (nl_setup_run.c, the USB paths chosen on
  * the Setup screen) changes the network at runtime only - dhcp.client, wpa_supplicant, an io-pkt stack /nbte for the
  * ESP32, a pass rule in a pf anchor - and writes PAN_PROFILE coding only after Confirm, with backup and read-back.
  *
@@ -26,6 +26,8 @@
 #include "nl_core.h"
 #include "nl_sys.h"
 #include "nl_setup_run.h"
+#include "nl_setup.h"
+#include "nl_usb.h"
 int nl_slip_run(const char *tty, const char *tun);   /* nl_slip.c */
 #include "nbte_bus.hpp"          /* nbus: publish machine-readable status for other modules (apps/sdk) */
 
@@ -133,6 +135,12 @@ static void conf_load(const char *path) {
 
 /* ---- stacks ------------------------------------------------------------------------------------------------- */
 static void find_stacks(void) {
+    const char *target = nl_setup_check_sock();
+    if (target) {
+        snprintf(g_stacks[0], sizeof g_stacks[0], "%s", target);
+        g_nstacks = 1;
+        return;
+    }
     g_nstacks = 0;
     g_stacks[g_nstacks++][0] = 0;                    /* default: /dev/socket */
 #ifdef QNX_TARGET
@@ -366,6 +374,57 @@ static int http_post(const char *sock, const char *ip, unsigned port, const char
     }
     use_stack("");
     return ok;
+}
+
+static int hilink_get(const char *path, const char *headers, char *xml, int cap) {
+    static char reply[8192];
+    char req[768];
+    uint32_t addr;
+    int e, n = 0;
+    long took;
+    unsigned port;
+    NlHttp h;
+    xml[0] = 0;
+#ifdef QNX_TARGET
+    nl_ipv4_parse("192.168.8.1", &addr, &port);
+    port = 80;
+#else
+    nl_ipv4_parse("127.0.0.1", &addr, &port);
+    port = C.http_port;
+#endif
+    use_stack("");
+    int fd = tcp_connect(addr, port, 350, &took, &e);
+    if (fd < 0) return 0;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    int len = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: 192.168.8.1\r\n%sConnection: close\r\n\r\n",
+                       path, headers);
+    long until = nl_now_ms() + 450;
+    if (len > 0 && len < (int)sizeof req && send(fd, req, (size_t)len, 0) == len) {
+        while (n < (int)sizeof reply - 1) {
+            long left = until - nl_now_ms();
+            if (left <= 0 || !wait_fd(fd, NL_POLLIN, (int)left)) break;
+            int k = (int)recv(fd, reply + n, sizeof reply - 1 - (size_t)n, 0);
+            if (k <= 0) break;
+            n += k;
+        }
+    }
+    close(fd);
+    if (!nl_http_parse(reply, n, &h) || h.status != 200 || h.body_len >= cap) return 0;
+    snprintf(xml, (size_t)cap, "%s", h.body);
+    return 1;
+}
+
+void nl_hilink_status(char *out, int cap) {
+    static char state[8192], network[2048];
+    char cookie[256], key[256], headers[576];
+    snprintf(out, (size_t)cap, "LTE: status unavailable");
+    if (!hilink_get("/api/webserver/SesTokInfo", "", state, sizeof state) ||
+        !nl_xml_value(state, "SesInfo", cookie, sizeof cookie) ||
+        !nl_xml_value(state, "TokInfo", key, sizeof key)) return;
+    snprintf(headers, sizeof headers, "Cookie: %s\r\n__RequestVerificationToken: %s\r\n", cookie, key);
+    if (!hilink_get("/api/monitoring/status", headers, state, sizeof state)) return;
+    hilink_get("/api/net/current-plmn", headers, network, sizeof network);
+    nl_lte_line(state, network, out, cap);
 }
 
 /* ---- screen ------------------------------------------------------------------------------------------------- */
@@ -757,6 +816,7 @@ static int cmd_serve(void) {
     char refresh[200];
     nl_state_path(refresh, sizeof refresh, "refresh");
     nl_setup_start(g_plugin_dir, http_post);
+    nl_setup_tick(0, "", 0);
     int failed = 0;                                  /* checks in a row without internet */
     for (;;) {
         unlink(refresh);
@@ -771,7 +831,7 @@ static int cmd_serve(void) {
             S.next_s = -1;
             while (access(refresh, F_OK) != 0) {
                 write_screen();
-                nl_setup_tick(S.online, S.local_ip, g_checks);
+                if (nl_setup_tick(S.online, S.local_ip, g_checks)) break;
                 sleep(1);
             }
             nl_log("refresh requested");
@@ -791,6 +851,10 @@ static int cmd_serve(void) {
 
 int main(int argc, char **argv) {
     const char *cmd = argc > 1 ? argv[1] : "status";
+    if (!strcmp(cmd, "usbmode")) {
+        if (argc != 3 || strlen(argv[2]) != 1 || *argv[2] < '0' || *argv[2] > '5') return 64;
+        return nl_usbmode(*argv[2] - '0');
+    }
     char conf[200] = "";
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) snprintf(g_state, sizeof g_state, "%s", argv[++i]);
@@ -801,7 +865,7 @@ int main(int argc, char **argv) {
     conf_defaults();
     nl_setup_conf_defaults();
     if (!conf[0]) nl_state_path(conf, sizeof conf, "netlink.conf");
-    snprintf(g_plugin_dir, sizeof g_plugin_dir, "%s", conf);                 /* Setup keeps its files by the conf */
+    snprintf(g_plugin_dir, sizeof g_plugin_dir, "%s", conf);                 /* executable and legacy setup location */
     char *slash = strrchr(g_plugin_dir, '/');
     if (slash) *slash = 0; else snprintf(g_plugin_dir, sizeof g_plugin_dir, ".");
     conf_load(conf);
@@ -809,12 +873,13 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "once")) return cmd_once();
     if (!strcmp(cmd, "stop")) return cmd_stop();
     if (!strcmp(cmd, "status")) return cmd_status();
-    if (!strcmp(cmd, "slip")) {
+    if (!strcmp(cmd, "slip") || !strcmp(cmd, "ipheth")) {
         const char *tty = 0, *tun = 0;
         for (int i = 2; i + 1 < argc; i++) {
             if (!strcmp(argv[i], "--tty")) tty = argv[i + 1];
             else if (!strcmp(argv[i], "--tun")) tun = argv[i + 1];
         }
+        if (!strcmp(cmd, "ipheth")) return tun ? nl_ipheth_run(tun) : 64;
         if (!tty || !tun) { printf("usage: netlink-qnx slip --tty DEV --tun DEV [--state DIR]\n"); return 2; }
         return nl_slip_run(tty, tun);
     }

@@ -2,12 +2,12 @@
  * current step (nl_setup.h), keeps the chosen path across restarts and writes the Setup screen.
  *
  * Files:
- *   <plugin dir>/setup.conf             path, hotspot name and password (0600); read at start, so the path is
+ *   /var/opt/netlink/setup.conf             path, hotspot name and password (0600); read at start, so the path is
  *                                       reapplied after every head unit restart
- *   <plugin dir>/backups/coding-*.txt   the whole coding (dumpc) before each coding write
- *   <plugin dir>/backups/pan-before.txt the PAN value before our first write (kept, never overwritten)
+ *   /var/opt/netlink/backups/coding-*.txt   the whole coding (dumpc) before each coding write
+ *   /var/opt/netlink/backups/pan-before.txt the PAN value before our first write (kept, never overwritten)
  *   <state>/setup-request               from the HMI, one request per write:
- *                                         "path <key>"   choose a path (bt-phone, wifi, esp-usb, esp-bt, none)
+ *                                         "path <key>"   choose a path (esp-usb, lte-usb, none)
  *                                         "confirm"      allow the pending coding write
  *                                         "hotspot\n<name>\n<password>"
  *                                         "reset"        undo the runtime changes, forget the path
@@ -31,9 +31,13 @@ extern "C" {
 typedef int (*NlPostFn)(const char *sock, const char *ip, unsigned port, const char *path, const char *body,
                         char *err, int errcap);
 
+void nl_hilink_status(char *out, int cap);
 void nl_setup_conf_defaults(void);
 int nl_setup_conf_key(const char *key, const char *value);          /* netlink.conf keys; -> 1 consumed */
 void nl_setup_start(const char *plugin_dir, NlPostFn post);         /* loads setup.conf */
+
+/* Restrict the check to the iPhone stack when addressed. NULL allows normal discovery. */
+const char *nl_setup_check_sock(void);
 
 /* Once a second from the daemon loop. `online` / `local_ip`: the last internet check; `checks`: how many checks have
  * finished so far. -> 1 when Setup wants an internet check now. */

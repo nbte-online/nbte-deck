@@ -23,7 +23,8 @@ echo "built build/deck-host, build/crypto_host (test vectors ok)"
 OUT=${1:-../../packages/Deck}
 qnx_plugin build/Deck libDeck.so src/deck_app.cpp
 mkdir -p "$OUT"
-cp build/Deck build/deck-qnx build/addapps-qnx res/Deck.xml res/Deck.manifest res/nbtapp.ini res/deck.conf "$OUT/"
+cp res/deck.conf "$OUT/deck.defaults.conf"
+cp build/Deck build/deck-qnx build/addapps-qnx res/Deck.xml res/Deck.manifest res/nbtapp.ini "$OUT/"
 sed -n 's/^#define DECK_VERSION "\(.*\)"/\1/p' src/deck.c > "$OUT/version.txt"
 chmod 755 "$OUT/Deck" "$OUT/deck-qnx" "$OUT/addapps-qnx"
 echo "staged in $OUT"

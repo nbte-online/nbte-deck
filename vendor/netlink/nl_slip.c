@@ -45,7 +45,7 @@ static void on_reply(const unsigned char *data, int n, int *online) {
     if (!nl_esp_reply_check(text)) { nl_log("slip: damaged reply"); return; }
     const char *file = nl_esp_reply_file(text);
     if (!strcmp(file, "esp-status")) *online = strstr(text, " wifi=up") != 0;
-    else nl_log("slip: esp32: %s", text);
+    else nl_log("slip: received %s", file);
     nl_state_path(path, sizeof path, file);
     nl_write_private(path, text);
 }

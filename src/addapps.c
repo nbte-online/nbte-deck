@@ -1,6 +1,6 @@
 /* addapps.c - "Add apps" renderer (addapps-qnx): own QNX Screen window over the HMI (D12 level 3, D13).
  *
- *   addapps-qnx [--owner PID] [WIDTH HEIGHT [X Y]]        default 1440x540 at 0,0
+ *   addapps-qnx [--owner PID] [WIDTH HEIGHT [X Y]]        default the display's size (else 1440x540) at 0,0
  *
  * The window is shown in place of the HMI through nbte_overlay (LayerManagerControl, surface 256 hidden) and the
  * HMI comes back when the model says "hide" or "quit", when the owner (deck-qnx) is gone, on SIGTERM, and through
@@ -83,7 +83,10 @@ static int number(const char *s) {
 /* one line for deck-qnx in aa_tap: "<seq> <time> <command>"; /dev/shmem refuses rename on the unit, so a failed
  * rename falls back to one short write (as deck-qnx's write_atomic) */
 static void write_tap_line(const char *command) {
+    /* every renderer starts a new range: deck-qnx keeps the last seq it used across renderers, and a new one
+     * counting from 1 again had its first touch taken for an old one (the HMI's press then hit the focused tile) */
     static unsigned seq;
+    if (!seq) seq = (unsigned)(getpid() % 200000) * 10000u;
     char line[64];
     int k = snprintf(line, sizeof line, "%u %ld %s\n", ++seq, (long)time(0), command);
     int fd = open(TAP_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -99,9 +102,19 @@ static void write_tap_line(const char *command) {
     close(fd);
 }
 
+/* where LayerManager shows the HMI (x y w h on the screen); a panel touch goes back to canvas pixels through it */
+static int g_place[4];
+
+static void panel_to_canvas(const NbteCanvas *c, int *x, int *y) {
+    if (g_place[2] <= 0 || g_place[3] <= 0) return;
+    *x = (*x - g_place[0]) * c->w / g_place[2];
+    *y = (*y - g_place[1]) * c->h / g_place[3];
+}
+
 /* a finger came down at panel x, y: tell deck-qnx what it touched (the HMI's press follows) */
 static void write_tap(const NbteCanvas *c, const AaModel *m, int x, int y, const int *pos) {
     char command[32];
+    panel_to_canvas(c, &x, &y);
     int index, hit = aa_hit(c, m, x - pos[2], y - pos[3], &index);
     if (hit == AA_HIT_TILE) snprintf(command, sizeof command, "tap %d", index);
     else if (hit == AA_HIT_BUTTON) snprintf(command, sizeof command, "tapb %d", index);
@@ -168,6 +181,13 @@ int main(int argc, char **argv) {
     static char text[MODEL_MAX], last[MODEL_MAX];
     static NbteScreen screen;
     static NbteOverlay overlay;
+    if (npos == 0) {                 /* the HMI's own size (1280x480 on some cars) and where it is on the screen */
+        if (nbte_overlay_hmi_geometry(&pos[0], &pos[1], g_place) == 0)
+            printf("addapps: HMI surface %dx%d at %d,%d %dx%d\n", pos[0], pos[1], g_place[0], g_place[1],
+                   g_place[2], g_place[3]);
+        else if (nbte_screen_display_size(&pos[0], &pos[1]) == 0)
+            printf("addapps: display %dx%d\n", pos[0], pos[1]);
+    }
     if (nbte_screen_open_as(&screen, pos[0], pos[1], pos[2], pos[3], NBTE_OVERLAY_SURFACE)) return 1;
     int ready = nbte_overlay_open(&overlay, NBTE_OVERLAY_SURFACE, pos[0], pos[1], argv[0]) == 0;
     signal(15, on_term);

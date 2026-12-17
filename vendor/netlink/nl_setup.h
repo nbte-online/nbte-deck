@@ -1,28 +1,30 @@
-/* nl_setup.h - the Setup screen of NetLink: four ways to bring internet into the head unit, each a list of steps.
+/* nl_setup.h - the Setup screen of NetLink: ways to bring internet into the head unit, each a list of steps.
  *
  * Pure logic, no processes or files, so the host tests run it as-is. The daemon (netlink.c) probes the head unit
  * into NlFacts once a second, asks nl_setup_plan() what the current step is and what to do about it, does that
  * action, and writes nl_setup_screen() for the HMI.
  *
  *   path       key        how the internet gets in
- *   iPhone BT  bt-phone   iPhone Personal Hotspot over Bluetooth PAN (needs PAN_PROFILE in the coding)
- *   Wi-Fi      wifi       the head unit joins the iPhone hotspot as a Wi-Fi client
+ *   LTE USB    lte-usb    HiLink router over CDC-ECM on the main stack
  *   ESP32 USB  esp-usb    an ESP32-S3 in the car USB port shows up as a USB network (CDC-ECM) device and routes to
  *                         the iPhone hotspot over its own Wi-Fi; NetLink runs its own network stack /nbte for it
- *   ESP32 BT   esp-bt     an ESP32 offers Bluetooth PAN like a phone (needs PAN_PROFILE too)
  *
  * Parsers for the tool output the daemon reads (coding shell, ifconfig, usb) live here too.
  */
 #ifndef NL_SETUP_H
 #define NL_SETUP_H
 
-enum { NL_PATH_NONE, NL_PATH_BT_PHONE, NL_PATH_WIFI, NL_PATH_ESP_USB, NL_PATH_ESP_BT, NL_PATH_COUNT };
+enum { NL_PATH_NONE, NL_PATH_BT_PHONE, NL_PATH_WIFI, NL_PATH_ESP_USB, NL_PATH_ESP_BT, NL_PATH_LTE_USB,
+       NL_PATH_USB_SETUP, NL_PATH_COUNT };
 
-const char *nl_path_key(int path);              /* "bt-phone" ... ; "none" */
-const char *nl_path_title(int path);            /* "iPhone via Bluetooth" ... ; fits a screen row */
+const char *nl_path_key(int path);              /* "esp-usb", "lte-usb" or "none" */
+const char *nl_path_title(int path);            /* "LTE USB modem" ... ; fits a screen row */
 int nl_path_parse(const char *key);             /* -> NL_PATH_*, NL_PATH_NONE for unknown */
 int nl_path_uses_pan(int path);                 /* the paths that need PAN_PROFILE coded */
 int nl_path_needs_hotspot(int path);            /* the paths that need the hotspot name and password */
+
+enum { NL_USB_NCM, NL_USB_MAIN, NL_USB_ECM, NL_USB_MODE, NL_USB_IPHETH, NL_USB_VARIANTS };
+#define NL_USB_ALL_FAILED ((1 << NL_USB_VARIANTS) - 1)
 
 /* What the daemon found on the head unit for the chosen path. */
 typedef struct {
@@ -30,6 +32,8 @@ typedef struct {
     int coding_error;           /* the coding shell did not answer or wrote nothing readable */
     int coding_written;         /* PAN was written in this boot: the head unit has to restart */
     int hotspot_known;          /* hotspot name and password are saved */
+    int usb_variant, usb_failed; /* zero-based A..E and failed bit mask */
+    int usb_present;
     int usb_found;              /* esp-usb: a USB network device is on the bus */
     int usb_stack;              /* esp-usb: a network stack serves it */
     int joined;                 /* wifi: wpa_supplicant runs for the hotspot */
@@ -115,6 +119,11 @@ int nl_ifconfig_find(const char *text, const char *prefix, const char *skip, cha
  * Espressif vendor 0x303a, other than the `busy` ones (NL_USB_ID, already served by a network stack).
  * -> 1 found, *bus and *dev for devnp-ecm.so. */
 #define NL_USB_ID(bus, dev) ((bus) * 256 + (dev))
+int nl_usb_iphone(const char *text, char *classes, int cap); /* product ID or zero */
+int nl_usb_find_lte(const char *text, const int *busy, int nbusy, int *bus, int *dev, int *present);
+int nl_xml_value(const char *xml, const char *tag, char *out, int cap);
+void nl_lte_line(const char *state, const char *network, char *out, int cap);
+int nl_usb_lte_plugged(const char *text);   /* 1 an LTE stick, 2 a modem not in HiLink mode, 0 neither */
 int nl_usb_find_net(const char *text, const int *busy, int nbusy, int *bus, int *dev);
 /* A USB-serial bridge of an ESP32 dev board in `usb -v` output: Silicon Labs CP210x (0x10c4), WCH CH34x (0x1a86),
  * FTDI (0x0403). -> 1 found, *vendor and *product for devc-serusb ("-d vid=0x10c4,did=0xea60"). */

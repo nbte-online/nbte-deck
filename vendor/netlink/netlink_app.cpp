@@ -14,8 +14,8 @@
 //   hmiState 820  network: local IP, public IP, DNS, car Wi-Fi name and password
 //   hmiState 830  location, coordinates, weather, wind
 //   hmiState 810  about text (static labels), version (raDataModel 80)
-//   hmiState 840  Setup (hmiAction 56): the four internet paths; each button is a combinedAction whose raAction
-//                 (701 / 704 / 707 / 710) writes "path <key>" to /dev/shmem/netlink/setup-request and opens 850
+//   hmiState 840  Setup (hmiAction 56): the three USB paths; each button is a combinedAction whose raAction
+//                 (707 / 710 / 761) writes "path <key>" to /dev/shmem/netlink/setup-request and opens 850
 //   hmiState 920  Choose the hotspot (button 865 on 850, hmiAction 937): the ESP32's scan as buttons 921..926
 //                 (raAction 931..936, labels 941..946, note 947); a pick opens 900 (focusEvent 65); Type the name
 //                 (hmiAction 718) opens the speller
@@ -37,7 +37,7 @@ extern "C" {
 #include "nl_setup.h"
 }
 
-#define NL_APP_VERSION "0.3.4"
+#define NL_APP_VERSION "0.5.0"
 
 namespace {
 
@@ -52,7 +52,7 @@ const unsigned kStepsButton = 862, kStartOverButton = 863;   // only while a pat
 const unsigned kSetupModel0 = 720, kSetupModelLines = 10, kHeadingModel = 750;
 const unsigned kHeadingLine = 10, kButtonLine = 11, kUndoLine = 12, kSetupLineCount = 13;
 struct PathButton { unsigned action; const char* key; };
-const PathButton kPaths[] = {{701, "bt-phone"}, {704, "wifi"}, {707, "esp-usb"}, {710, "esp-bt"}};
+const PathButton kPaths[] = {{707, "esp-usb"}, {710, "lte-usb"}, {761, "usb-setup"}};
 const unsigned kLineModel0 = 81, kLineCount = 11, kVersionModel = 80;
 const char* const kStateDir = "/dev/shmem/netlink";
 const char* const kLogPath = "/dev/shmem/netlink-app.log";
@@ -225,6 +225,10 @@ void showSetup(bmw::PluginApp* app) {
     }
     for (unsigned i = 0; i < kSetupModelLines; i++) app->updateModel(kSetupModel0 + i, lines[i][0] ? lines[i] : " ");
     app->updateModel(kHeadingModel, lines[kHeadingLine][0] ? lines[kHeadingLine] : " ");
+    bool lte = shown == NL_PATH_LTE_USB;
+    app->updateModel(751, lte ? lines[9] : " ");
+    setVisible(app, 890, lte);
+    setVisible(app, 859, lte);
     showStepButtons(app, lines[kButtonLine], !strcmp(lines[kUndoLine], "undo"));
     setVisible(app, kStepsButton, shown != NL_PATH_NONE);
     setVisible(app, kStartOverButton, shown != NL_PATH_NONE);
@@ -384,10 +388,9 @@ bool onPath(void* self, unsigned action) {
     }
     return true;
 }
-bool onPathBtPhone(void* self, const bmw::Parcel&) { return onPath(self, kPaths[0].action); }
-bool onPathWifi(void* self, const bmw::Parcel&) { return onPath(self, kPaths[1].action); }
-bool onPathEspUsb(void* self, const bmw::Parcel&) { return onPath(self, kPaths[2].action); }
-bool onPathEspBt(void* self, const bmw::Parcel&) { return onPath(self, kPaths[3].action); }
+bool onPathEspUsb(void* self, const bmw::Parcel&) { return onPath(self, kPaths[0].action); }
+bool onPathIphone(void* self, const bmw::Parcel&) { return onPath(self, kPaths[2].action); }
+bool onPathLteUsb(void* self, const bmw::Parcel&) { return onPath(self, kPaths[1].action); }
 // hotspot entry: the speller keeps the text itself, only its OK result is read
 char g_hotspotName[100];
 
@@ -454,10 +457,9 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
     addAction(self, kActCheck, &onCheck);
-    addAction(self, kPaths[0].action, &onPathBtPhone);
-    addAction(self, kPaths[1].action, &onPathWifi);
-    addAction(self, kPaths[2].action, &onPathEspUsb);
-    addAction(self, kPaths[3].action, &onPathEspBt);
+    addAction(self, kPaths[0].action, &onPathEspUsb);
+    addAction(self, kPaths[2].action, &onPathIphone);
+    addAction(self, kPaths[1].action, &onPathLteUsb);
     addAction(self, kActConfirm, &onConfirm);
     addAction(self, kActNameLetter, &onSpellerKey);
     addAction(self, kActNameSuggest, &onSpellerKey);

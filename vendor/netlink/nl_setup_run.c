@@ -28,12 +28,25 @@ static struct {
     unsigned serial_baud;       /* devc-serusb -b, the ESP32 firmware's SERIAL_BAUD */
     char slip_tun[64];          /* the tun device of /nbte, "" = <usb_sock>/dev/tun0 */
     char self[200];             /* netlink-qnx itself (for "slip"), "" = <plugin dir>/netlink-qnx */
+    char data[160];             /* owner state: /var/opt/netlink on the car */
+    char deck_backup[160];      /* App Installer backups of old plugin folders: <dir>/NetLink.<stamp>/ */
     char tool_dir[160];         /* tests and the emulator: take the system tools only from here */
 } K;
 
 static char g_dir[200];
 static NlPostFn g_post;
-static int g_path;
+static int g_path, g_winner;
+static struct {
+    int pid, mounted, mount_rc, started, dhcp, won;
+    long deadline, wait_until, resume;
+    int restore, attempt, pump;
+    char gateway[16];
+    char classes[512], before[1536], seen[1536], report[20000];
+} g_phone;
+static long g_dhcp_until, g_lte_poll, g_route_retry;
+static char g_lte[120];
+static int g_plugged;            /* what nl_usb_lte_plugged saw while another path is chosen */
+static long g_next_plug_scan;
 static char g_ssid[40], g_psk[72];
 static NlFacts F;
 static char g_pan_raw[64];      /* PAN value as the coding shell printed it */
@@ -79,6 +92,9 @@ int nl_setup_conf_key(const char *k, const char *v) {
     STR("pf_anchor_wifi", pf_anchor_wifi) STR("usb_sock", usb_sock) STR("esp_addr", esp_addr)
     STR("esp_path", esp_path) STR("tool_dir", tool_dir) STR("esp_local", esp_local) STR("slip_tun", slip_tun)
     STR("self", self)
+#ifndef QNX_TARGET
+    STR("data_dir", data) STR("deck_backup", deck_backup)
+#endif
 #undef STR
     if (!strcmp(k, "coding_timeout")) { K.coding_timeout_ms = (int)strtol(v, 0, 10) * 1000; return 1; }
     if (!strcmp(k, "usb_instance")) { K.usb_instance = (int)strtol(v, 0, 10); return 1; }
@@ -112,13 +128,19 @@ static const char *tool(const char *name) {
 }
 
 static const char *path_sock(void) {
+    if (g_path == NL_PATH_USB_SETUP && F.usb_variant != NL_USB_MAIN) return K.usb_sock;
     if (g_path == NL_PATH_ESP_USB) return K.usb_sock;
     if (g_path == NL_PATH_WIFI) return K.wifi_sock;
     return "";
 }
 
+const char *nl_setup_check_sock(void) {
+    return g_path == NL_PATH_USB_SETUP && F.iface_ip[0] ? path_sock() : 0;
+}
+
 static const char *path_anchor(void) {
     if (nl_path_uses_pan(g_path)) return K.pf_anchor_bt;
+    if (g_path == NL_PATH_LTE_USB) return "filter_USB";
     if (g_path == NL_PATH_WIFI) return K.pf_anchor_wifi;
     return "";
 }
@@ -140,13 +162,126 @@ static int spawn_on(const char *sock, const char *const argv[]) {
 
 static void marker_path(char *dst, int cap) { nl_state_path(dst, cap, "coding-written"); }
 
-static void conf_path(char *dst, int cap) { snprintf(dst, (size_t)cap, "%s/setup.conf", g_dir); }
+static void conf_path(char *dst, int cap) { snprintf(dst, (size_t)cap, "%s/setup.conf", K.data); }
+
+#ifdef QNX_TARGET
+int chmod(const char *path, mode_t mode);
+#endif
+
+static int store_private(const char *path, const char *text) {
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (nl_write_private(tmp, text) == 0 && rename(tmp, path) == 0) return 0;
+    unlink(tmp);
+    return -1;
+}
+
+static int migrate_file_from(const char *src_dir, const char *name) {
+    char from[512], to[512];
+    snprintf(from, sizeof from, "%s/%s", src_dir, name);
+    snprintf(to, sizeof to, "%s/%s", K.data, name);
+    if (access(to, F_OK) == 0) return 1;
+    char tmp[520];
+    snprintf(tmp, sizeof tmp, "%s.tmp", to);
+    int src = open(from, O_RDONLY);
+    if (src < 0) return 0;
+    unlink(tmp);
+    int dst = open(tmp, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    int n = -1;
+    if (dst >= 0) {
+        while ((n = (int)read(src, g_out, sizeof g_out)) > 0) {
+            if (write(dst, g_out, (size_t)n) != n) break;
+        }
+        if (close(dst)) n = -1;
+    }
+    close(src);
+    memset(g_out, 0, sizeof g_out);
+    if (!n && !rename(tmp, to)) return 1;
+    unlink(tmp);
+    return 0;
+}
+
+static int migrate_file(const char *name) { return migrate_file_from(g_dir, name); }
+
+/* An old App Installer (before 1.6.0) replaced the whole plugin folder on update and left setup.conf only in its
+ * backup of the previous folder: take the newest NetLink.<stamp> that still holds one. */
+static int newest_deck_backup(char *dst, int cap) {
+    char path[512];
+    unsigned long best = 0;
+    DIR *dir = opendir(K.deck_backup);
+    void *entry;
+    if (!dir) return 0;
+    while ((entry = readdir(dir))) {
+        const char *name = qm_dirent_name(entry);
+        if (strncmp(name, "NetLink.", 8)) continue;
+        unsigned long stamp = (unsigned long)strtol(name + 8, 0, 10);
+        snprintf(path, sizeof path, "%s/%s/setup.conf", K.deck_backup, name);
+        if (stamp > best && access(path, F_OK) == 0) {
+            best = stamp;
+            snprintf(dst, (size_t)cap, "%s/%s", K.deck_backup, name);
+        }
+    }
+    closedir(dir);
+    return best != 0;
+}
+
+static int migrate_backups(const char *src_dir) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/backups", src_dir);
+    DIR *dir = opendir(path);
+    if (!dir) return access(path, F_OK) != 0;
+    void *entry;
+    int ok = 1;
+    while ((entry = readdir(dir))) {
+        const char *name = qm_dirent_name(entry);
+        if (*name == '.') continue;
+        char rel[280];
+        snprintf(rel, sizeof rel, "backups/%s", name);
+        if (!migrate_file_from(src_dir, rel)) ok = 0;
+    }
+    closedir(dir);
+    return ok;
+}
+
+static int prepare_data(void) {
+    char path[256];
+#ifdef QNX_TARGET
+    snprintf(K.data, sizeof K.data, "/var/opt/netlink");
+    snprintf(K.deck_backup, sizeof K.deck_backup, "/var/opt/nbtdeck/backup");
+#else
+    if (!K.data[0]) nl_state_path(K.data, sizeof K.data, "data");
+#endif
+    snprintf(path, sizeof path, "%s", K.data);
+    for (char *p = path + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (access(path, F_OK) != 0) mkdir(path, 0700);
+        *p = '/';
+    }
+    mkdir(path, 0700);
+    if (chmod(path, 0700)) return 0;
+    snprintf(path, sizeof path, "%s/backups", K.data);
+    mkdir(path, 0700);
+    if (chmod(path, 0700)) return 0;
+    conf_path(path, sizeof path);
+    if (access(path, F_OK) == 0) return chmod(path, 0600) == 0;
+    snprintf(path, sizeof path, "%s/setup.conf", g_dir);
+    if (access(path, F_OK) == 0)
+        return migrate_backups(g_dir) && migrate_file("setup.conf");
+    if (!newest_deck_backup(path, sizeof path)) return 1;
+    nl_log("setup: restoring the saved setup from the App Installer backup");
+    return migrate_backups(path) && migrate_file_from(path, "setup.conf");
+}
 
 static void save_conf(void) {
     char path[240], text[256];
     conf_path(path, sizeof path);
     snprintf(text, sizeof text, "path=%s\nssid=%s\npsk=%s\n", nl_path_key(g_path), g_ssid, g_psk);
-    if (nl_write_private(path, text) != 0) status("Cannot save setup.conf");
+    if (g_winner) {
+        size_t n = strlen(text);
+        snprintf(text + n, sizeof text - n, "usb_variant=%c\n", g_winner);
+    }
+    if (store_private(path, text) != 0) status("Cannot save setup.conf");
 }
 
 static void load_conf(void) {
@@ -160,6 +295,7 @@ static void load_conf(void) {
         if (eq) {
             *eq = 0;
             if (!strcmp(line, "path")) g_path = nl_path_parse(eq + 1);
+            else if (!strcmp(line, "usb_variant") && eq[1] >= 'A' && eq[1] <= 'E' && !eq[2]) g_winner = eq[1];
             else if (!strcmp(line, "ssid")) snprintf(g_ssid, sizeof g_ssid, "%s", eq + 1);
             else if (!strcmp(line, "psk")) snprintf(g_psk, sizeof g_psk, "%s", eq + 1);
         }
@@ -210,7 +346,7 @@ static int save_backup(void) {
     char script[96];
     snprintf(script, sizeof script, "dumpc %s\nexit\n", g_pan_group);   /* the group of the PAN profile */
     if (coding(script) < 0 || strlen(g_out) < 64) return 0;
-    snprintf(dir, sizeof dir, "%s/backups", g_dir);
+    snprintf(dir, sizeof dir, "%s/backups", K.data);
     mkdir(dir, 0700);
     snprintf(path, sizeof path, "%s/coding-%ld.txt", dir, (long)time(0));
     if (nl_write_private(path, g_out) != 0) return 0;
@@ -279,10 +415,17 @@ static int usb_scan(int *bus, int *dev) {
     static char pidin[16384];
     const char *ps[] = {tool("pidin"), "arg", 0};
     const char *usb[] = {tool("usb"), "-v", 0};
+    if (g_path == NL_PATH_USB_SETUP) {
+        if (nl_run(usb, 0, 0, g_out, sizeof g_out, 3000)) return 0;
+        g_phone.pid = nl_usb_iphone(g_out, g_phone.classes, sizeof g_phone.classes);
+        return g_phone.pid != 0;
+    }
     int busy[8];
     nl_run(ps, 0, 0, pidin, sizeof pidin, 3000);
     int nbusy = nl_pidin_usb_busy(pidin, busy, 8);
     if (nl_run(usb, 0, 0, g_out, sizeof g_out, 3000) < 0) return 0;
+    if (g_path == NL_PATH_LTE_USB)
+        return nl_usb_find_lte(g_out, busy, nbusy, bus, dev, &F.usb_present);
     if (nl_usb_find_net(g_out, busy, nbusy, bus, dev)) { g_serial = 0; return 1; }
     g_serial = nl_usb_find_serial(g_out, &g_ser_vid, &g_ser_did);
     return 0;
@@ -329,7 +472,62 @@ static void esp_note(void) {
 static int firewall_has_rule(void) {
     const char *argv[] = {tool("pfctl"), "-a", path_anchor(), "-s", "rules", 0};
     if (run_on("", argv, 0, g_out, sizeof g_out, 3000) != 0) return 0;
+    if (g_path == NL_PATH_LTE_USB) {
+        const char *rule = "pass quick on ecm0 all";
+        for (const char *p = g_out; p && *p;) {
+            size_t len = strcspn(p, "\r\n");
+            if (len == strlen(rule) && !strncmp(p, rule, len)) return 1;
+            p = p[len] ? p + len + 1 : 0;
+        }
+        return 0;
+    }
     return nl_pf_has_pass(g_out, F.iface);
+}
+
+/* Ownership markers in RAM survive daemon restarts but expire with the network stack at reboot. */
+static int owned(const char *name, int change) {
+    char path[200];
+    nl_state_path(path, sizeof path, name);
+    if (change > 0) return nl_write_private(path, "1\n") == 0;
+    if (change < 0) return unlink(path) == 0;
+    return access(path, F_OK) == 0;
+}
+
+static void probe_lte(void) {
+    int bus, dev;
+    int up = 0;
+    if (!strcmp(F.iface, "ecm0")) {
+        const char *line = strstr(g_out, "ecm0:");
+        const char *flags = line ? strstr(line, "<UP") : 0;
+        up = flags && flags < line + strcspn(line, "\n");
+    }
+    F.usb_present = 0;
+    F.usb_found = usb_scan(&bus, &dev);
+    F.usb_stack = F.usb_found && up;
+    if (!F.usb_stack || !F.iface_ip[0]) {
+        g_lte[0] = 0;
+        g_lte_poll = g_route_retry = 0;
+    }
+    if (!F.usb_stack) {
+        if (!F.usb_found) F.iface[0] = 0;
+        F.iface_ip[0] = 0;
+        g_dhcp_until = g_next_firewall_probe = 0;
+    }
+}
+
+static void lte_network(void) {
+    long now = nl_now_ms();
+    if (!F.firewall_open || !F.iface_ip[0]) return;
+    if (!g_route_retry || (!F.online && now >= g_route_retry)) {
+        const char *route[] = {tool("route"), "add", "default", "192.168.8.1", 0};
+        if (!run_on("", route, 0, g_out, sizeof g_out, 3000)) owned("lte-route", 1);
+        g_route_retry = now + 30000;
+    }
+    if (now >= g_lte_poll) {
+        g_status[0] = 0;
+        nl_hilink_status(g_lte, sizeof g_lte);
+        g_lte_poll = now + 10000;
+    }
 }
 
 static void probe(int online, const char *local_ip, int checks) {
@@ -337,11 +535,16 @@ static void probe(int online, const char *local_ip, int checks) {
     const char *ifc[] = {tool("ifconfig"), "-a", 0};
     marker_path(path, sizeof path);
     F.coding_written = access(path, F_OK) == 0;
-    snprintf(path, sizeof path, "%s/backups/pan-before.txt", g_dir);
+    snprintf(path, sizeof path, "%s/backups/pan-before.txt", K.data);
     F.coding_backup = access(path, F_OK) == 0;
     F.hotspot_known = g_ssid[0] && g_psk[0];
     F.iface[0] = F.iface_ip[0] = 0;
-    if (run_on(path_sock(), ifc, 0, g_out, sizeof g_out, 3000) == 0) find_iface(g_out);
+    if (run_on(path_sock(), ifc, 0, g_out, sizeof g_out, 3000) == 0) {
+        if (g_path == NL_PATH_LTE_USB)
+            nl_ifconfig_find(g_out, "ecm0", 0, F.iface, sizeof F.iface, F.iface_ip, sizeof F.iface_ip);
+        else find_iface(g_out);
+    }
+    if (g_path == NL_PATH_LTE_USB) probe_lte();
     if (g_path == NL_PATH_ESP_USB) {
         int bus, dev;
         snprintf(sockdir, sizeof sockdir, "%s/dev/socket", K.usb_sock);
@@ -356,11 +559,12 @@ static void probe(int online, const char *local_ip, int checks) {
         if (g_serial && F.usb_stack && !F.online) esp_note();
     }
     if (g_path == NL_PATH_WIFI) F.joined = nl_pid_alive(g_wpa_pid);
-    if (!F.iface[0]) F.firewall_open = 0;
+    if (!F.iface[0] || (g_path == NL_PATH_LTE_USB && !F.usb_stack)) F.firewall_open = 0;
     else if (path_anchor()[0] && nl_now_ms() >= g_next_firewall_probe) {
         F.firewall_open = firewall_has_rule();       /* the BT stack may reload its anchor: look again */
         g_next_firewall_probe = nl_now_ms() + FIREWALL_PROBE_MS;
     }
+    if (g_path == NL_PATH_LTE_USB) lte_network();
     if (strcmp(g_ip_seen, F.iface_ip)) {             /* a new address: older checks do not count */
         snprintf(g_ip_seen, sizeof g_ip_seen, "%s", F.iface_ip);
         g_checks_at_ip = checks;
@@ -374,12 +578,23 @@ static void start_dhcp(void) {
     char flag[24];
     const char *ps[] = {tool("pidin"), "arg", 0};
     int pids[4];
+    const char *argv[] = {tool("dhcp.client"), "-i", F.iface, "-n", 0};
+    if (g_path == NL_PATH_USB_SETUP) {
+        if (nl_pid_alive(g_phone.dhcp)) return;
+        g_phone.dhcp = spawn_on(path_sock(), argv);
+        if (g_phone.dhcp < 0) status("Cannot start dhcp.client");
+        return;
+    }
     snprintf(flag, sizeof flag, "-i %s", F.iface);
     nl_run(ps, 0, 0, pidin, sizeof pidin, 3000);
     if (nl_pidin_find(pidin, "dhcp.client", flag, pids, 4)) { status("dhcp.client runs on %s", F.iface); return; }
     /* -n: keep the head unit's own resolver settings; NetLink and its consumers query DNS servers directly */
-    const char *argv[] = {tool("dhcp.client"), "-i", F.iface, "-n", 0};
     if (spawn_on(path_sock(), argv) < 0) { status("Cannot start dhcp.client"); return; }
+    if (g_path == NL_PATH_LTE_USB) {
+        owned("lte-dhcp", 1);
+        status("Waiting for DHCP on ecm0");
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         if (!strcmp(g_dhcp_ifaces[i], F.iface)) break;
         if (!g_dhcp_ifaces[i][0]) { snprintf(g_dhcp_ifaces[i], sizeof g_dhcp_ifaces[i], "%s", F.iface); break; }
@@ -402,11 +617,14 @@ static void open_firewall(void) {
     if (run_on("", show, 0, g_out, sizeof g_out, 3000) != 0) { status("pfctl cannot read %s", anchor); return; }
     nl_pf_rules_only(g_out, rules, sizeof rules - 64);
     orig_path(orig, sizeof orig, anchor);
-    if (access(orig, F_OK) != 0) nl_write_private(orig, rules);
+    if (access(orig, F_OK) != 0 && nl_write_private(orig, rules)) {
+        status("Cannot save firewall rules");
+        return;
+    }
     snprintf(ours, sizeof ours, OUR_RULE, F.iface);
     snprintf(rules + strlen(rules), 64, "%s", ours);
     nl_state_path(file, sizeof file, "pf-load.rules");
-    nl_write_private(file, rules);
+    if (nl_write_private(file, rules)) { status("Cannot stage firewall rules"); return; }
     const char *load[] = {tool("pfctl"), "-a", anchor, "-f", file, 0};
     int r = run_on("", load, 0, g_out, sizeof g_out, 3000);
     unlink(file);
@@ -425,7 +643,7 @@ static void restore_firewall(const char *anchor) {
     char text[64];
     int r = nl_read_file(orig, text, sizeof text) > 0 ? run_on("", load, 0, 0, 0, 3000) : run_on("", flush, 0, 0, 0, 3000);
     nl_log("setup: anchor %s restored (%d)", anchor, r);
-    unlink(orig);
+    if (!r) unlink(orig);
 }
 
 /* /dev/serusbN of the USB-serial driver, "" none */
@@ -446,8 +664,17 @@ static int find_serusb(char *tty, int cap) {
 
 /* One piece per call, the next tick does the next: USB-serial driver, our io-pkt stack /nbte, tun0 with the link
  * addresses and the default route to the ESP32, then the pump (netlink-qnx slip) between the serial port and tun0. */
+static void start_empty_stack(void) {
+    char inst[12], prefix[48];
+    snprintf(inst, sizeof inst, "-i%d", K.usb_instance);
+    snprintf(prefix, sizeof prefix, "prefix=%s", K.usb_sock);
+    const char *pkt[] = {tool("io-pkt-v4-hc"), inst, "-ptcpip", prefix, 0};
+    if (nl_spawn(pkt, 0) < 0) status("Cannot start io-pkt");
+    else status("Network stack %s started", K.usb_sock);
+}
+
 static void start_serial(void) {
-    char tty[96], arg[48], baud[16], inst[12], prefix[48], sockdir[64], tun[96], self[224];
+    char tty[96], arg[48], baud[16], sockdir[64], tun[96], self[224];
     if (!find_serusb(tty, sizeof tty)) {
         if (nl_pid_alive(g_serusb_pid)) { status("Waiting for the USB serial port"); return; }
         snprintf(arg, sizeof arg, "vid=0x%04x,did=0x%04x", g_ser_vid, g_ser_did);
@@ -460,11 +687,7 @@ static void start_serial(void) {
     }
     snprintf(sockdir, sizeof sockdir, "%s/dev/socket", K.usb_sock);
     if (access(sockdir, F_OK) != 0) {
-        snprintf(inst, sizeof inst, "-i%d", K.usb_instance);
-        snprintf(prefix, sizeof prefix, "prefix=%s", K.usb_sock);
-        const char *pkt[] = {tool("io-pkt-v4-hc"), inst, "-ptcpip", prefix, 0};
-        if (nl_spawn(pkt, 0) < 0) status("Cannot start io-pkt");
-        else status("Network stack %s started", K.usb_sock);
+        start_empty_stack();
         return;
     }
     const char *show[] = {tool("ifconfig"), "tun0", 0};
@@ -489,8 +712,298 @@ static void start_serial(void) {
     else status("ESP32 link %s <-> %s", tty, tun);
 }
 
+static const char *ecm_driver(void) {
+    return access("/lib/dll/devnp-ecm.so", F_OK) ? "/lib/devnp-ecm.so" : "/lib/dll/devnp-ecm.so";
+}
+
+static void phone_note(const char *fmt, ...) {
+    char path[200];
+    size_t n = strlen(g_phone.report);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_phone.report + n, sizeof g_phone.report - n, fmt, ap);
+    va_end(ap);
+    nl_state_path(path, sizeof path, "usb-setup.txt");
+    if (nl_write_private(path, g_phone.report)) status("Cannot write USB report");
+}
+
+static void helper_path(char *self, int cap) {
+    if (K.self[0]) snprintf(self, cap, "%s", K.self);
+    else snprintf(self, cap, "%s/netlink-qnx", g_dir);
+}
+
+static int phone_mode(int mode) {
+    char self[240], arg[] = "0", result[128];
+    arg[0] += mode;
+    helper_path(self, sizeof self);
+    const char *args[] = {self, "usbmode", arg, 0};
+    int rc = nl_run(args, 0, 0, result, sizeof result, 12000);
+    nl_trim(result);
+    /* Child stderr shares stdout. Keep only the known protocol result in diagnostics. */
+    const char *reply = "no valid reply";
+    if (strstr(result, "libusbdi.so.2 unavailable")) reply = "libusbdi.so.2 unavailable";
+    else if (!mode && strstr(result, "reply=3:3:3:0")) reply = "3:3:3:0";
+    else if (!mode && strstr(result, "reply=5:3:3:0")) reply = "5:3:3:0";
+    else if (mode && strstr(result, "length=1 result=0")) reply = "accepted";
+    phone_note("D %s index=%d rc=%d %s\n", mode ? "SET_MODE" : "GET_MODE", mode, rc, reply);
+    if (rc) return 0;
+    if (mode) return strstr(result, "length=1 result=0") != 0;
+    if (strstr(result, "reply=3:3:3:0")) return 1;
+    if (strstr(result, "reply=5:3:3:0")) return 5;
+    return 0;
+}
+
+static void switch_mode(void) {
+    static const int modes[] = {3, 5, 4};
+    if (!g_phone.attempt) {
+        g_phone.restore = phone_mode(0);
+        if (!g_phone.restore) { g_phone.deadline = nl_now_ms(); return; }
+        if (g_phone.restore == 5) phone_note("D noninitial mode ambiguous, restore target 5\n");
+    }
+    int mode = modes[g_phone.attempt++];
+    if (!phone_mode(mode)) { g_phone.deadline = nl_now_ms(); return; }
+    g_phone.wait_until = nl_now_ms() + 10000;
+    g_phone.deadline = g_phone.wait_until + 20000;
+    status("USB mode %d, waiting for iPhone", mode);
+}
+
+static void stop_ipheth(void) {
+    char path[200];
+    nl_pid_stop(g_phone.pump);
+    g_phone.pump = 0;
+    if (g_phone.gateway[0]) {
+        const char *del[] = {tool("route"), "delete", "default", g_phone.gateway, 0};
+        run_on(K.usb_sock, del, 0, 0, 0, 3000);
+        g_phone.gateway[0] = 0;
+    }
+    nl_state_path(path, sizeof path, "ipheth-lease");
+    unlink(path);
+}
+
+static int start_ipheth(void) {
+    char self[240], tun[96], path[200];
+    const char *create[] = {tool("ifconfig"), "tun0", "create", 0};
+    if (run_on(K.usb_sock, create, 0, 0, 0, 3000)) return -1;
+    snprintf(F.iface, sizeof F.iface, "tun0");
+    if (K.slip_tun[0]) snprintf(tun, sizeof tun, "%s", K.slip_tun);
+    else snprintf(tun, sizeof tun, "%s/dev/tun0", K.usb_sock);
+    helper_path(self, sizeof self);
+    nl_state_path(path, sizeof path, "ipheth-lease");
+    unlink(path);
+    nl_state_path(path, sizeof path, "ipheth-status");
+    unlink(path);
+    const char *args[] = {self, "ipheth", "--tun", tun, "--state", g_state, 0};
+    g_phone.pump = nl_spawn(args, 0);
+    return g_phone.pump > 0 ? 0 : -1;
+}
+
+static int apply_lease(void) {
+    char path[200], text[80];
+    nl_state_path(path, sizeof path, "ipheth-lease");
+    if (nl_read_file(path, text, sizeof text) <= 0) return 0;
+    if (strspn(text, "0123456789. ") != strlen(text)) return -1;
+    char *gw = strchr(text, ' ');
+    if (!gw) return -1;
+    *gw++ = 0;
+    char *mask = strchr(gw, ' ');
+    if (!mask) return -1;
+    *mask++ = 0;
+    if (strlen(gw) >= sizeof g_phone.gateway) return -1;
+    const char *addr[] = {tool("ifconfig"), "tun0", text, gw, "netmask", mask, "up", 0};
+    const char *route[] = {tool("route"), "add", "default", gw, 0};
+    if (run_on(K.usb_sock, addr, 0, 0, 0, 3000) || run_on(K.usb_sock, route, 0, 0, 0, 3000)) return -1;
+    snprintf(g_phone.gateway, sizeof g_phone.gateway, "%s", gw);
+    unlink(path);
+    return 1;
+}
+
+static void probe_ipheth(void) {
+    if (!nl_pid_alive(g_phone.pump)) {
+        g_phone.pump = 0;
+        g_phone.deadline = nl_now_ms();
+        g_phone.won = F.online = 0;
+    } else if (!g_phone.gateway[0] && apply_lease() < 0) {
+        phone_note("E cannot configure tun0 or route\n");
+        g_phone.deadline = nl_now_ms();
+    }
+}
+
+static void phone_report(void) {
+    if (F.usb_variant == NL_USB_IPHETH && !g_phone.mount_rc) {
+        char path[200], info[256];
+        nl_state_path(path, sizeof path, "ipheth-status");
+        if (nl_read_file(path, info, sizeof info) > 0) phone_note("E %s", info);
+    }
+    phone_note(
+             "time=%ld variant=%c vid=05ac pid=%04x classes=%s\n"
+             "mount=%d interfaces=%s iface=%s address=%s internet=%s\n",
+             (long)time(0), 'A' + F.usb_variant, g_phone.pid, g_phone.classes, g_phone.mount_rc,
+             g_phone.seen[0] ? g_phone.seen : g_phone.before, F.iface,
+             F.iface_ip[0] ? "yes" : "no", F.online ? "yes" : "no");
+}
+
+static void phone_down(void) {
+    if (F.usb_variant == NL_USB_IPHETH) stop_ipheth();
+    nl_pid_stop(g_phone.dhcp);
+    g_phone.dhcp = 0;
+    if (F.iface[0]) {
+        const char *destroy[] = {tool("ifconfig"), F.iface, "destroy", 0};
+        if (run_on(path_sock(), destroy, 0, 0, 0, 2000)) status("Cannot destroy %s", F.iface);
+    }
+    /* Keep a winning D link until teardown: restoring re-enumerates the phone. */
+    if (g_phone.restore) phone_mode(g_phone.restore);
+    g_phone.restore = g_phone.attempt = g_phone.wait_until = 0;
+    F.iface[0] = F.iface_ip[0] = g_ip_seen[0] = 0;
+    F.online = F.checked = g_phone.mounted = g_phone.started = 0;
+    g_phone.before[0] = g_phone.seen[0] = 0;
+    g_phone.mount_rc = -2;
+    g_phone.deadline = 0;
+    g_next[NL_ACT_CHECK] = g_next[NL_ACT_DHCP] = 0;
+}
+
+static int phone_list(char *list, int cap) {
+    const char *ls[] = {tool("ifconfig"), "-l", 0};
+    if (run_on(path_sock(), ls, 0, g_out, sizeof g_out, 2000) || strlen(g_out) + 3 > (size_t)cap) return 0;
+    nl_trim(g_out);
+    if (!g_out[0]) return 0;
+    for (char *s = g_out; *s; s++) if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' ';
+    snprintf(list, (size_t)cap, " %s ", g_out);
+    return 1;
+}
+
+static void phone_interface(void) {
+    if (!phone_list(g_phone.seen, sizeof g_phone.seen)) return;
+    for (const char *s = g_phone.seen; *s;) {
+        s += strspn(s, " ");
+        int len = (int)strcspn(s, " ");
+        if (!len) break;
+        char word[20];
+        if (len < (int)sizeof F.iface && *s != '-') {
+            snprintf(word, sizeof word, " %.*s ", len, s);
+            if (!strstr(g_phone.before, word)) {
+                snprintf(F.iface, sizeof F.iface, "%.*s", len, s);
+                if (!strncmp(s, "ncm", 3) || !strncmp(s, "ecm", 3) || !strncmp(s, "rndis", 5)) break;
+            }
+        }
+        s += len;
+    }
+    if (!F.iface[0]) return;
+    const char *up[] = {tool("ifconfig"), F.iface, "up", 0};
+    if (run_on(path_sock(), up, 0, 0, 0, 2000)) status("Cannot bring up %s", F.iface);
+}
+
+static void phone_mount(void) {
+    char options[64], sockdir[64];
+    snprintf(sockdir, sizeof sockdir, "%s/dev/socket", K.usb_sock);
+    if (path_sock()[0] && access(sockdir, F_OK)) {
+        if (!g_phone.started) { start_empty_stack(); g_phone.started = 1; }
+        return;
+    }
+    if (F.usb_variant == NL_USB_IPHETH) {
+        g_phone.mounted = 1;
+        g_phone.mount_rc = start_ipheth();
+        if (g_phone.mount_rc) g_phone.deadline = nl_now_ms();
+        return;
+    }
+    if (!phone_list(g_phone.before, sizeof g_phone.before)) return;
+    snprintf(options, sizeof options, "vid=0x05ac,did=0x%04x,verbose=1", g_phone.pid);
+    const char *driver = F.usb_variant == NL_USB_ECM ? ecm_driver() : "/lib/devnp-usbdnet.so";
+    const char *mount[] = {tool("mount"), "-T", "io-pkt", "-o", options, driver, 0};
+    g_phone.mount_rc = run_on(path_sock(), mount, 0, 0, 0, 3000);
+    g_phone.mounted = 1;
+    if (g_phone.mount_rc) {
+        phone_list(g_phone.seen, sizeof g_phone.seen);
+        g_phone.deadline = nl_now_ms();
+    }
+}
+
+static void phone_address(int online, const char *local_ip, int checks) {
+    char name[16];
+    const char *show[] = {tool("ifconfig"), F.iface, 0};
+    F.iface_ip[0] = 0;
+    if (!run_on(path_sock(), show, 0, g_out, sizeof g_out, 2000))
+        nl_ifconfig_find(g_out, F.iface, 0, name, sizeof name, F.iface_ip, sizeof F.iface_ip);
+    if (strcmp(g_ip_seen, F.iface_ip)) {
+        snprintf(g_ip_seen, sizeof g_ip_seen, "%s", F.iface_ip);
+        g_checks_at_ip = checks;
+        g_next[NL_ACT_CHECK] = 0;
+    }
+    F.checked = F.iface_ip[0] && checks > g_checks_at_ip;
+    F.online = F.checked && online && local_ip && !strcmp(local_ip, F.iface_ip);
+}
+
+static void phone_probe(int online, const char *local_ip, int checks) {
+    if (F.usb_failed == NL_USB_ALL_FAILED || nl_now_ms() < g_phone.resume) return;
+    if (g_phone.resume) {
+        if (!usb_scan(0, 0)) { F.usb_found = 0; return; }
+        F.usb_found = 1;
+        g_phone.resume = 0;
+    }
+    if (!F.usb_found) {
+        F.usb_found = usb_scan(0, 0);
+        if (!F.usb_found) return;
+        F.usb_variant = g_winner ? g_winner - 'A' : 0;
+    }
+    if (!g_phone.deadline) {
+        g_phone.deadline = nl_now_ms() + 20000;
+        g_phone.mount_rc = -2;
+        status("Trying variant %c", 'A' + F.usb_variant);
+    }
+    if (F.usb_variant == NL_USB_MODE && !g_phone.wait_until) switch_mode();
+    if (nl_now_ms() < g_phone.wait_until) return;
+    if (!g_phone.mounted && nl_now_ms() < g_phone.deadline &&
+        (F.usb_variant != NL_USB_MODE || usb_scan(0, 0))) phone_mount();
+    if (F.usb_variant == NL_USB_IPHETH && g_phone.mounted) probe_ipheth();
+    if (g_phone.mounted && !g_phone.mount_rc && !F.iface[0]) phone_interface();
+    if (F.iface[0] && (F.usb_variant != NL_USB_IPHETH || (g_phone.pump && g_phone.gateway[0])))
+        phone_address(online, local_ip, checks);
+    if (g_phone.won) return;
+    if (F.online || nl_now_ms() >= g_phone.deadline) {
+        phone_report();
+        if (F.online) {
+            g_phone.won = 1;
+            g_winner = 'A' + F.usb_variant;
+            save_conf();
+            status("Variant %c works", g_winner);
+            return;
+        }
+        if (F.usb_variant == NL_USB_MODE && !F.iface[0] && g_phone.restore && g_phone.attempt < 3) {
+            g_phone.wait_until = g_phone.deadline = g_phone.mounted = 0;
+            g_phone.before[0] = g_phone.seen[0] = 0;
+            return;
+        }
+        int restored = g_phone.restore;
+        phone_down();
+        F.usb_failed |= 1 << F.usb_variant;
+        for (int i = 0; i < NL_USB_VARIANTS; i++)
+            if (!(F.usb_failed & (1 << i))) { F.usb_variant = i; break; }
+        if (restored) g_phone.resume = nl_now_ms() + 10000;
+        g_status[0] = 0;
+    }
+}
+
+static void attach_lte(void) {
+    int bus, dev;
+    char arg[32];
+    if (!F.iface[0]) {
+        const char *show[] = {tool("ifconfig"), "ecm0", 0};
+        if (run_on("", show, 0, g_out, sizeof g_out, 2000) != 0) {
+            if (!usb_scan(&bus, &dev)) return;
+            snprintf(arg, sizeof arg, "devnum=%d", dev);
+            const char *driver = ecm_driver();
+            const char *mount[] = {tool("mount"), "-T", "io-pkt", "-o", arg, driver, 0};
+            if (run_on("", mount, 0, g_out, sizeof g_out, 3000)) { status("Cannot attach CDC-ECM"); return; }
+            owned("lte-mount", 1);
+        }
+    }
+    const char *up[] = {tool("ifconfig"), "ecm0", "up", 0};
+    if (run_on("", up, 0, g_out, sizeof g_out, 2000)) status("Cannot bring up ecm0");
+    else owned("lte-up", 1);
+}
+
 static void start_usb_stack(void) {
     int bus, dev;
+    if (g_path == NL_PATH_LTE_USB) { attach_lte(); return; }
     char inst[12], devarg[80], prefix[48];
     if (!usb_scan(&bus, &dev)) {
         if (g_serial) start_serial();
@@ -558,11 +1071,74 @@ static void join_hotspot(void) {
 }
 
 /* undo the runtime changes of the current path */
+static void stop_lte_dhcp(void) {
+    int pids[4];
+    if (!owned("lte-dhcp", 0)) return;
+    const char *ps[] = {tool("pidin"), "arg", 0};
+    nl_run(ps, 0, 0, g_out, sizeof g_out, 3000);
+    int n = nl_pidin_find(g_out, "dhcp.client", "-i ecm0", pids, 4);
+    for (int i = 0; i < n; i++) nl_pid_stop(pids[i]);
+    owned("lte-dhcp", -1);
+}
+
+static void address_lte(void) {
+    if (!g_dhcp_until) {
+        start_dhcp();
+        g_dhcp_until = nl_now_ms() + 10000;
+    }
+    if (nl_now_ms() < g_dhcp_until) {
+        g_next[NL_ACT_DHCP] = g_dhcp_until;
+        return;
+    }
+    stop_lte_dhcp();
+    const char *addr[] = {tool("ifconfig"), "ecm0", "192.168.8.100", "netmask", "255.255.255.0", "up", 0};
+    if (run_on("", addr, 0, g_out, sizeof g_out, 3000)) status("Cannot set static address");
+    else owned("lte-static", 1);
+}
+
+static void reset_lte(void) {
+    int dhcp = owned("lte-dhcp", 0);
+    stop_lte_dhcp();
+    if (owned("lte-route", 0)) {
+        const char *route[] = {tool("route"), "delete", "default", "192.168.8.1", 0};
+        run_on("", route, 0, g_out, sizeof g_out, 3000);
+        owned("lte-route", -1);
+    }
+    if (dhcp || owned("lte-static", 0)) {
+        char name[16], ip[16];
+        const char *show[] = {tool("ifconfig"), "-a", 0};
+        const char *del[] = {tool("ifconfig"), "ecm0", ip, "delete", 0};
+        if (!run_on("", show, 0, g_out, sizeof g_out, 3000) &&
+            nl_ifconfig_find(g_out, "ecm0", 0, name, sizeof name, ip, sizeof ip) && ip[0] &&
+            (dhcp || !strcmp(ip, "192.168.8.100"))) run_on("", del, 0, g_out, sizeof g_out, 3000);
+        owned("lte-static", -1);
+    }
+    if (owned("lte-up", 0)) {
+        const char *down[] = {tool("ifconfig"), "ecm0", "down", 0};
+        run_on("", down, 0, g_out, sizeof g_out, 3000);
+        owned("lte-up", -1);
+    }
+    if (owned("lte-mount", 0)) {
+        const char *detach[] = {tool("ifconfig"), "ecm0", "destroy", 0};
+        if (run_on("", detach, 0, g_out, sizeof g_out, 3000)) nl_log("setup: cannot detach ecm0");
+        else owned("lte-mount", -1);
+    }
+    restore_firewall("filter_USB");
+    g_dhcp_until = g_lte_poll = g_route_retry = 0;
+    g_lte[0] = 0;
+}
+
 static void reset(void) {
     static char pidin[16384];
     char path[200], flag[24];
     const char *ps[] = {tool("pidin"), "arg", 0};
     int pids[8];
+    if (g_path == NL_PATH_USB_SETUP) {
+        phone_down();
+        memset(&g_phone, 0, sizeof g_phone);
+        return;
+    }
+    if (g_path == NL_PATH_LTE_USB) { reset_lte(); return; }
     nl_pid_stop(g_wpa_pid);
     g_wpa_pid = 0;
     nl_state_path(path, sizeof path, "wpa.conf");
@@ -593,7 +1169,7 @@ static void reset(void) {
 
 static void restore_coding(void) {
     char path[240], before[80], raw[64];
-    snprintf(path, sizeof path, "%s/backups/pan-before.txt", g_dir);
+    snprintf(path, sizeof path, "%s/backups/pan-before.txt", K.data);
     if (nl_read_file(path, before, sizeof before) <= 0) { status("No coding backup to restore"); return; }
     nl_trim(before);
     coding_set(before);
@@ -659,7 +1235,7 @@ static void handle_request(void) {
         }
         memset(conf, 0, sizeof conf);
     } else {
-        nl_log("setup: unknown request '%s'", text);
+        nl_log("setup: unknown request");
     }
     memset(text, 0, sizeof text);
     g_next_probe = 0;
@@ -670,6 +1246,7 @@ void nl_setup_start(const char *plugin_dir, NlPostFn post) {
     snprintf(g_dir, sizeof g_dir, "%s", plugin_dir);
     g_post = post;
     nl_facts_init(&F);
+    if (!prepare_data()) status("Cannot prepare saved setup");
     load_conf();
     if (g_path != NL_PATH_NONE) nl_log("setup: reapplying %s", nl_path_key(g_path));
 }
@@ -684,9 +1261,32 @@ static long retry_ms(int action) {
     }
 }
 
+/* One USB port: when the chosen path is not LTE but a stick is in the port, say so on the Setup screen. */
+static void scan_plugged(void) {
+    long now = nl_now_ms();
+    if (g_path == NL_PATH_USB_SETUP) { g_plugged = 0; return; }
+    if (g_path == NL_PATH_LTE_USB || (g_path != NL_PATH_NONE && F.usb_found)) { g_plugged = 0; return; }
+    if (now < g_next_plug_scan) return;
+    g_next_plug_scan = now + 10000;
+    const char *usb[] = {tool("usb"), "-v", 0};
+    int was = g_plugged;
+    g_plugged = nl_run(usb, 0, 0, g_out, sizeof g_out, 3000) < 0 ? 0 : nl_usb_lte_plugged(g_out);
+    if (g_plugged != was && g_plugged)
+        nl_log("setup: LTE stick in the USB port%s", g_plugged == 2 ? ", not HiLink" : "");
+}
+
 static void write_screen(const NlPlan *p) {
     char text[1024], path[200];
-    nl_setup_screen(g_path, p, F.coding_backup, g_status, text, sizeof text);
+    NlPlan shown = *p;
+    const char *line = g_status;
+    if (g_path == NL_PATH_LTE_USB) {
+        if (!shown.hint[1]) shown.hint[1] = g_status;
+        line = g_lte[0] ? g_lte : "LTE: waiting for link";
+    } else if (g_plugged) {
+        shown.hint[0] = g_plugged == 1 ? "LTE stick in the USB port:" : "USB modem, not in HiLink mode:";
+        shown.hint[1] = g_plugged == 1 ? "choose LTE USB modem to use it" : "switch it to HiLink first";
+    }
+    nl_setup_screen(g_path, &shown, F.coding_backup, line, text, sizeof text);
     if (!strcmp(text, g_last_screen)) return;
     snprintf(g_last_screen, sizeof g_last_screen, "%s", text);
     nl_state_path(path, sizeof path, "setup.txt");
@@ -699,7 +1299,8 @@ int nl_setup_tick(int online, const char *local_ip, int checks) {
     handle_request();
     long now = nl_now_ms();
     if (g_path != NL_PATH_NONE && now >= g_next_probe) {
-        probe(online, local_ip, checks);
+        if (g_path == NL_PATH_USB_SETUP) phone_probe(online, local_ip, checks);
+        else probe(online, local_ip, checks);
         g_next_probe = now + PROBE_MS;
     }
     nl_setup_plan(g_path, &F, g_confirmed, &p);
@@ -709,16 +1310,22 @@ int nl_setup_tick(int online, const char *local_ip, int checks) {
         switch (p.action) {
         case NL_ACT_READ_CODING: read_coding(); break;
         case NL_ACT_WRITE_CODING: write_coding(); break;
-        case NL_ACT_USB_STACK: start_usb_stack(); break;
+        case NL_ACT_USB_STACK:
+            if (g_path != NL_PATH_USB_SETUP) start_usb_stack();
+            break;
         case NL_ACT_TELL_ESP: tell_esp(); break;
         case NL_ACT_JOIN: join_hotspot(); break;
-        case NL_ACT_DHCP: start_dhcp(); break;
+        case NL_ACT_DHCP:
+            if (g_path == NL_PATH_LTE_USB) address_lte();
+            else if (g_path != NL_PATH_USB_SETUP || F.usb_variant != NL_USB_IPHETH) start_dhcp();
+            break;
         case NL_ACT_FIREWALL: open_firewall(); break;
         case NL_ACT_CHECK: want_check = 1; break;
         }
         g_next_probe = 0;                            /* see the result on the next tick */
         nl_setup_plan(g_path, &F, g_confirmed, &p);
     }
+    scan_plugged();
     write_screen(&p);
     return want_check;
 }

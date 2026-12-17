@@ -312,6 +312,13 @@ class DeckTest(unittest.TestCase):
         self.pair()
         rc, out = self.install(self.make_app("TestApp", "1.0"))
         self.assertEqual(rc, 0, out)
+        nested = []
+        for folder in ("backups/history", "res"):
+            directory = os.path.join(self.plugins, "TestApp", folder)
+            os.makedirs(directory, exist_ok=True)
+            nested.append(os.path.join(directory, "owner.txt"))
+            with open(nested[-1], "w") as f:
+                f.write("saved")
         own = os.path.join(self.plugins, "TestApp", "setup.conf")
         with open(own, "w") as f:
             f.write("path=esp-usb\n")
@@ -320,6 +327,11 @@ class DeckTest(unittest.TestCase):
         rc, out = self.install(self.make_app("TestApp", "2.0", os.urandom(100)))
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.installed_version("TestApp"), "2.0")
+        for path in nested:
+            with open(path) as f:
+                self.assertEqual(f.read(), "saved")
+        with open(os.path.join(self.plugins, "TestApp", "res", "TestApp.xml")) as f:
+            self.assertIn("2.0", f.read())
         self.assertEqual(open(own).read(), "path=esp-usb\n")
 
     def test_info_lists_our_apps_first(self):
@@ -403,6 +415,37 @@ class DeckTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.plugins), [])
         # nothing was ever put on the screen:
         self.assertTrue(self.screen.text().startswith("id=0\n"))
+
+    def test_transfer_timers(self):
+        exe = os.path.join(self.tmp, "timers")
+        subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-D_DARWIN_C_SOURCE", "-Ivendor/nbte/c", "-Isrc",
+                        "tests/transfer_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/ndk_crypto.c",
+                        "vendor/netlink/nl_core.c", "-o", exe], cwd=DECK, check=True)
+        subprocess.run([exe], cwd=self.tmp, check=True)
+
+    def test_cancel_transfer(self):
+        self.pair()
+        link = self.raw_session()
+        st, _ = link.call(dc.BEGIN, struct.pack("<I", 100) + bytes(32) + b"TestApp")
+        self.assertEqual(st, dc.OK)
+        self.assertEqual(link.call(dc.DATA, bytes(4) + b"abc")[0], dc.OK)
+        end = time.time() + 5
+        while "Receiving: 3%" not in self.screen.text() and time.time() < end:
+            time.sleep(0.05)
+        transfer = int(self.screen.text().split("transfer=")[1])
+        self.screen.cmd("cancel %d" % (transfer + 1))
+        end = time.time() + 5
+        while os.path.exists(os.path.join(self.state, "cmd")) and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual(link.call(dc.DATA, bytes(4) + b"def")[0], dc.OK)
+        self.screen.cmd("cancel %d" % transfer)
+        end = time.time() + 5
+        while "Receiving:" in self.screen.text() and time.time() < end:
+            time.sleep(0.05)
+        self.assertNotIn("Receiving:", self.screen.text())
+        self.assertFalse(os.path.exists(os.path.join(self.data, "incoming.pkg")))
+        self.assertNotEqual(link.call(dc.DATA, bytes(4) + b"late")[0], dc.OK)
+        self.assertEqual(os.listdir(self.plugins), [])
 
     def test_sha_mismatch_in_transfer(self):
         self.pair()

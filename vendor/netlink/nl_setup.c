@@ -1,17 +1,20 @@
-/* nl_setup.c - steps of the four internet paths and parsers for the tool output; see nl_setup.h. */
+/* nl_setup.c - steps of the internet paths and parsers for the tool output; see nl_setup.h. */
 #include "qnxmini.h"
 #include "nl_setup.h"
 
-static const char *const kKeys[NL_PATH_COUNT] = {"none", "bt-phone", "wifi", "esp-usb", "esp-bt"};
+static const char *const kKeys[NL_PATH_COUNT] = {"none", "bt-phone", "wifi", "esp-usb", "esp-bt", "lte-usb",
+                                                "usb-setup"};
 static const char *const kTitles[NL_PATH_COUNT] = {"No setup", "iPhone via Bluetooth", "iPhone Wi-Fi hotspot",
-                                                   "ESP32 via USB", "ESP32 via Bluetooth"};
+                                                   "ESP32 via USB", "ESP32 via Bluetooth", "LTE USB modem",
+                                                   "iPhone via USB (test)"};
 
 const char *nl_path_key(int path) { return path > 0 && path < NL_PATH_COUNT ? kKeys[path] : kKeys[0]; }
 const char *nl_path_title(int path) { return path > 0 && path < NL_PATH_COUNT ? kTitles[path] : kTitles[0]; }
 
 int nl_path_parse(const char *key) {
     for (int i = 1; key && i < NL_PATH_COUNT; i++)
-        if (!strcmp(key, kKeys[i])) return i;
+        if ((i == NL_PATH_ESP_USB || i == NL_PATH_LTE_USB || i == NL_PATH_USB_SETUP) && !strcmp(key, kKeys[i]))
+            return i;
     return NL_PATH_NONE;
 }
 
@@ -143,10 +146,53 @@ static void plan_esp_usb(Builder *b, const NlFacts *f) {
     internet_step(b, f, "ESP32 has no internet: is the", "iPhone hotspot on?");
 }
 
+static void plan_lte(Builder *b, const NlFacts *f) {
+    if (step(b, "Plug in the LTE stick", f->usb_found)) {
+        if (f->usb_present) hints(b->p, "No CDC-ECM HiLink stick.", "Modem mode? Switch to HiLink.");
+        else hints(b->p, "No USB device detected.", "Check the stick and USB port.");
+    }
+    if (step(b, "Bring up ecm0", f->usb_stack)) {
+        b->p->action = NL_ACT_USB_STACK;
+        hints(b->p, kWait, 0);
+    }
+    if (step(b, "Open the firewall", f->firewall_open)) {
+        b->p->action = NL_ACT_FIREWALL;
+        hints(b->p, kWait, 0);
+    }
+    address_step(b, f);
+    internet_step(b, f, "Check the SIM and coverage.", 0);
+}
+
+static void plan_iphone(Builder *b, const NlFacts *f) {
+    static const char *const labels[] = {
+        "Variant A: NCM driver, own stack", "Variant B: NCM driver, main stack", "Variant C: ECM driver",
+        "Variant D: Switch the iPhone USB mode", "Variant E: Own ipheth driver"
+    };
+    NlPlan *p = b->p;
+    if (step(b, "Plug in the iPhone", f->usb_found))
+        hints(p, "Unlock, Trust, Hotspot on. CarPlay may take USB.",
+              "Settings > General > CarPlay: off for this car");
+    for (int i = 0; i < NL_USB_VARIANTS; i++) {
+        int active = i == f->usb_variant;
+        if (step(b, labels[i], !active || f->online)) {
+            p->action = !f->iface[0] ? NL_ACT_USB_STACK : !f->iface_ip[0] ? NL_ACT_DHCP : NL_ACT_CHECK;
+            hints(p, !f->iface[0] ? kWait : !f->iface_ip[0] ? "Getting an address..." : "Checking the internet...", 0);
+        }
+        if (f->usb_failed & (1 << i)) p->state[i + 1] = NL_STEP_FAIL;
+        else if (!active) p->state[i + 1] = NL_STEP_TODO;
+    }
+    if (f->usb_failed == NL_USB_ALL_FAILED) {
+        p->action = NL_ACT_NONE;
+        hints(p, "All variants failed.", "Report in Diag: usb-setup.txt");
+    }
+}
+
 void nl_setup_plan(int path, const NlFacts *f, int confirmed, NlPlan *p) {
     memset(p, 0, sizeof *p);
     Builder b = {p, 0};
     switch (path) {
+    case NL_PATH_USB_SETUP: plan_iphone(&b, f); break;
+    case NL_PATH_LTE_USB: plan_lte(&b, f); break;
     case NL_PATH_BT_PHONE: plan_pan(&b, f, confirmed, 0); break;
     case NL_PATH_ESP_BT: plan_pan(&b, f, confirmed, 1); break;
     case NL_PATH_WIFI: plan_wifi(&b, f); break;
@@ -378,6 +424,42 @@ static long field(const char *line, const char *key) {
     return c ? strtol(c + 1, 0, 0) : -1;
 }
 
+int nl_usb_iphone(const char *text, char *classes, int cap) {
+    long vendor = -1, cls = -1, sub = -1;
+    int pid = 0, iface = 0, used = 0;
+    if (cap > 0) classes[0] = 0;
+    while (text && *text) {
+        char buf[192];
+        const char *end = strchr(text, '\n');
+        size_t n = end ? (size_t)(end - text) : strlen(text);
+        if (n >= sizeof buf) n = sizeof buf - 1;
+        memcpy(buf, text, n);
+        buf[n] = 0;
+        text = end ? end + 1 : 0;
+        const char *s = buf + strspn(buf, " \t");
+        if (!strncmp(s, "USB ", 4) || field(s, "Device Address") >= 0) {
+            if (pid) break;
+            vendor = -1;
+        } else if (field(s, "Vendor") >= 0) vendor = field(s, "Vendor");
+        else if (!pid && vendor == 0x05ac && field(s, "Product") >= 0x12a0 && field(s, "Product") <= 0x12af)
+            pid = (int)field(s, "Product");
+        if (!pid) continue;
+        if (!strncmp(s, "Interface", 9)) iface = 1;
+        if (!iface) continue;
+        if (!strncmp(s, "Interface ", 10)) s += 10;
+        if (field(s, "Class") >= 0) { cls = field(s, "Class"); sub = -1; }
+        else if (contains_ci(s, "subclass") || contains_ci(s, "sub class")) sub = field(s, "");
+        else if (field(s, "Protocol") >= 0) {
+            long proto = field(s, "Protocol");
+            if (cls >= 0 && cls <= 255 && sub >= 0 && sub <= 255 && proto <= 255 && used + 9 < cap)
+                used += snprintf(classes + used, (size_t)(cap - used), "%s%02x/%02x/%02x",
+                                 used ? " " : "", (unsigned)cls, (unsigned)sub, (unsigned)proto);
+            cls = sub = -1;
+        }
+    }
+    return pid;
+}
+
 static int is_net_device(long cls, long vendor) { return cls == 0x02 || cls == 0xef || vendor == 0x303a; }
 
 static int is_busy(int bus, int dev, const int *busy, int nbusy) {
@@ -385,7 +467,9 @@ static int is_busy(int bus, int dev, const int *busy, int nbusy) {
     return 0;
 }
 
-int nl_usb_find_net(const char *text, const int *busy, int nbusy, int *bus, int *dev) {
+static int find_usb(const char *text, const int *busy, int nbusy, int *bus, int *dev, int *present) {
+    long product = -1;
+    int ecm = 0;
     int cur_bus = 0, cur_dev = -1;
     long vendor = -1, cls = -1;
     for (const char *line = text; line;) {
@@ -398,20 +482,53 @@ int nl_usb_find_net(const char *text, const int *busy, int nbusy, int *bus, int 
         line = end ? end + 1 : 0;
         long address = field(buf, "Device Address");
         int new_bus = !strncmp(buf, "USB ", 4);
-        if (address >= 0 || new_bus || !line) {                /* the previous device is complete */
-            if (cur_dev >= 0 && !is_busy(cur_bus, cur_dev, busy, nbusy) && is_net_device(cls, vendor)) {
-                *bus = cur_bus;
-                *dev = cur_dev;
-                return 1;
-            }
-            vendor = cls = -1;
-            cur_dev = (int)address;
-            if (new_bus) cur_bus = (int)strtol(buf + 4, 0, 10);
-            continue;
+        if (address < 0 && !new_bus) {
+            if (field(buf, "Vendor") >= 0) vendor = field(buf, "Vendor");
+            else if (field(buf, "Product") >= 0) product = field(buf, "Product");
+            else if (field(buf, "Class") >= 0) cls = field(buf, "Class");
+            else if (cls == 2 && (field(buf, "Subclass") == 6 || field(buf, "SubClass") == 6)) ecm = 1;
+            if (contains_ci(buf, "cdc-ecm") || contains_ci(buf, "ethernet networking control")) ecm = 1;
+            if (line) continue;
         }
-        if (field(buf, "Vendor") >= 0) vendor = field(buf, "Vendor");
-        else if (field(buf, "Class") >= 0) cls = field(buf, "Class");
+        /* The previous device is complete. */
+        int hilink = ecm || (vendor == 0x3566 && product == 0x2001) ||
+                     (vendor == 0x12d1 && (product == 0x14db || product == 0x155e));
+        if (present && cur_dev >= 0 && cls != 9) *present = 1;
+        if (cur_dev >= 0 && !is_busy(cur_bus, cur_dev, busy, nbusy) &&
+            (present ? hilink : is_net_device(cls, vendor))) {
+            *bus = cur_bus;
+            *dev = cur_dev;
+            return 1;
+        }
+        ecm = 0;
+        product = vendor = cls = -1;
+        cur_dev = (int)address;
+        if (new_bus) cur_bus = (int)strtol(buf + 4, 0, 10);
     }
+    return 0;
+}
+
+int nl_usb_find_net(const char *text, const int *busy, int nbusy, int *bus, int *dev) {
+    return find_usb(text, busy, nbusy, bus, dev, 0);
+}
+
+int nl_usb_find_lte(const char *text, const int *busy, int nbusy, int *bus, int *dev, int *present) {
+    *present = 0;
+    return find_usb(text, busy, nbusy, bus, dev, present);
+}
+
+/* An LTE stick in the port while another path is chosen. -> 1 a HiLink stick (or any CDC-ECM device that is not
+ * an ESP32: Espressif 0x303a, gadget 0x0525), 2 a modem of a known modem maker without CDC-ECM (not in HiLink
+ * mode), 0 anything else - a phone on the port for CarPlay must not read as a modem. */
+int nl_usb_lte_plugged(const char *text) {
+    static const char *const esp[] = {"0x303a", "0x303A", "0x0525"};
+    static const char *const modem[] = {"0x12d1", "0x19d2", "0x2c7c", "0x1e0e", "0x05c6", "0x3566"};
+    int bus, dev, present = 0;
+    for (unsigned i = 0; i < sizeof esp / sizeof esp[0]; i++)
+        if (strstr(text, esp[i])) return 0;
+    if (nl_usb_find_lte(text, 0, 0, &bus, &dev, &present)) return 1;
+    for (unsigned i = 0; i < sizeof modem / sizeof modem[0]; i++)
+        if (strstr(text, modem[i])) return 2;
     return 0;
 }
 
@@ -655,4 +772,37 @@ int nl_scan_names(const char *reply, char names[][NL_SSID_BYTES], int max) {
         p = *end ? end + 3 : end;
     }
     return count;
+}
+
+int nl_xml_value(const char *xml, const char *tag, char *out, int cap) {
+    char open[48], close[48];
+    snprintf(open, sizeof open, "<%s>", tag);
+    snprintf(close, sizeof close, "</%s>", tag);
+    out[0] = 0;
+    const char *p = strstr(xml, open);
+    if (!p) return 0;
+    p += strlen(open);
+    const char *end = strstr(p, close);
+    if (!end || end <= p || end - p >= cap) return 0;
+    for (const char *q = p; q < end; q++) if ((unsigned char)*q < 32 || *q == '<') return 0;
+    memcpy(out, p, (size_t)(end - p));
+    out[end - p] = 0;
+    return 1;
+}
+
+void nl_lte_line(const char *state, const char *network, char *out, int cap) {
+    char sim[12], conn[12], bars[8], name[96];
+    nl_xml_value(state, "ConnectionStatus", conn, sizeof conn);
+    nl_xml_value(state, "SignalIcon", bars, sizeof bars);
+    nl_xml_value(network, "FullName", name, sizeof name);
+    const char *msg = 0;
+    if (!nl_xml_value(state, "SimStatus", sim, sizeof sim)) msg = "status unavailable";
+    else if (!strcmp(sim, "0")) msg = "no SIM";
+    else if (strcmp(sim, "1")) msg = "PIN required";
+    else if (!strcmp(bars, "0")) msg = "searching (no signal)";
+    if (msg) { snprintf(out, (size_t)cap, "LTE: %s", msg); return; }
+    const char *link = !strcmp(conn, "901") ? "connected" : !strcmp(conn, "902") ? "disconnected" :
+                       !strcmp(conn, "900") ? "connecting" : "unknown";
+    char icon = bars[0] >= '0' && bars[0] <= '5' && !bars[1] ? bars[0] : '?';
+    snprintf(out, (size_t)cap, "LTE: %s, signal %c/5%s%s", link, icon, name[0] ? ", " : "", name);
 }

@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.6.21",
+  "sha256": "001f02fd68461c9c3421595e2e9345659176e0b267fda4b01924d3d8915b1cc8",
+  "bytes": 559978,
+  "files": 9,
+  "released": "2026-12-17",
+  "notes": [
+    "Apps grid: the first tap on a tile opens that tile, not the selected one"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.6.20",
+  "sha256": "dfaa8336befb98f5247a2e23beddb618a48bcc769a6470c91415fac0ce201209",
+  "bytes": 559930,
+  "files": 9,
+  "released": "2026-12-16",
+  "notes": [
+    "Cloud retries every 30 s and when App Installer opens: no false No internet; Apps grid fits 1280x480 screens"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

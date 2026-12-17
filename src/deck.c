@@ -27,7 +27,7 @@
  *
  * Diag logs (LOGS / LOG_READ, read-only, Deck >= 1.4.0): only while <plugins>/Diag/nbtapp.ini exists (installing the
  * Diag app is the owner's consent; the website shows it to admins only). LOGS lists, one "size path" line each, the
- * regular files directly in <state>/../diag and in the root=DIR lines of Diag/diag.conf (only under /dev/shmem/,
+ * regular files directly in <state>/../diag and in the root=DIR lines of the Diag config (only under /dev/shmem/,
  * /var/opt/ or the plugins dir, no ".."): names ending in .log .txt .conf .json, never cloud.txt / clients.txt or a
  * name with key, pass, secret or token. LOGS with offset 0 also starts Diag/diag.sh <state>/../diag (at most every
  * 20 s; read-only commands: processes, network, mounts, coding summary). LOG_READ serves only a path LOGS lists.
@@ -49,9 +49,10 @@
 #endif
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
 #include "nbte_attention.h"
+#include "nbte_config.h"
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
 
-#define DECK_VERSION "1.6.19"
+#define DECK_VERSION "1.6.21"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -106,6 +107,8 @@ typedef struct {
     int active;
     uint8_t client[8];
     char name[33];
+    unsigned id;
+    long last_data;
     uint32_t size, high;
     uint8_t sha[32];
 } Transfer;
@@ -113,6 +116,7 @@ typedef struct {
 typedef struct { char path[100]; unsigned mode; uint32_t size; uint8_t sha[32]; uint32_t offset; } PkgEntry;
 typedef struct { char name[33]; char version[17]; unsigned count; PkgEntry e[MAX_FILES]; } Pkg;
 
+static long g_transfer_idle = 60;
 static char g_state[160] = "/dev/shmem/nbtdeck";
 static char g_data[160] = "/var/opt/nbtdeck";
 static char g_plugins[160] = "/var/opt/hmi/data/ID5/Plugins";
@@ -359,7 +363,9 @@ static int copy_verified(const char *src, uint32_t offset, uint32_t len, const c
     return 0;
 }
 
-static int copy_tree(const char *src, const char *dst) {
+/* For updates merge the backup into the verified package, keeping every shipped path. */
+static int copy_tree(const char *src, const char *dst, int keep_existing) {
+    if (keep_existing && exists(dst) && (!is_dir(src) || !is_dir(dst))) return 0;
     if (!is_dir(src)) {
         uint32_t size = 0;
         uint8_t sha[32];
@@ -375,9 +381,9 @@ static int copy_tree(const char *src, const char *dst) {
         const char *name = qm_dirent_name(ent);
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         char s[256], t[256];
-        snprintf(s, sizeof s, "%s/%s", src, name);
-        snprintf(t, sizeof t, "%s/%s", dst, name);
-        rc = copy_tree(s, t);
+        if (snprintf(s, sizeof s, "%s/%s", src, name) >= (int)sizeof s ||
+            snprintf(t, sizeof t, "%s/%s", dst, name) >= (int)sizeof t) rc = -1;
+        else rc = copy_tree(s, t, keep_existing);
     }
     closedir(d);
     return rc;
@@ -386,7 +392,7 @@ static int copy_tree(const char *src, const char *dst) {
 /* rename, or (different filesystem) copy + verify + delete */
 static int move_tree(const char *src, const char *dst) {
     if (rename(src, dst) == 0) return 0;
-    if (copy_tree(src, dst) != 0) { rm_tree(dst); return -1; }
+    if (copy_tree(src, dst, 0) != 0) { rm_tree(dst); return -1; }
     return rm_tree(src);
 }
 
@@ -530,6 +536,8 @@ static const char *queue_verb(const char *op) {
          : "Roll back";
 }
 
+#define TRANSFER_STOPPED "Transfer stopped: no data from the site. Nothing was changed."
+
 static void write_screen(void) {
     char text[2048], path[200], l1[96], l2[96], l3[96] = "", l4[96] = "", l5[96], l6[96], l7[96] = "";
     long now = mono_s();
@@ -551,9 +559,17 @@ static void write_screen(void) {
         }
     }
     wrap2(g_last_result, l5, l6, sizeof l5);
-    if (g_xfer.active && g_xfer.size)
-        snprintf(l7, sizeof l7, "Receiving: %u%%", (unsigned)(g_xfer.high * 100u / g_xfer.size)   /* <= 16 MB: fits u32 */);
-    else if (pending)
+    if (g_xfer.active) {
+        snprintf(l7, sizeof l7, "Receiving: %u%%", g_xfer.size ? (unsigned)(g_xfer.high * 100u / g_xfer.size) : 0u);
+        if (!pending) snprintf(l2, sizeof l2, "%s", l7);
+    } else if (!pending && !strcmp(g_last_result, TRANSFER_STOPPED)) {
+        snprintf(l2, sizeof l2, "Transfer stopped: no data");
+        snprintf(l3, sizeof l3, "from the site. Nothing");
+        snprintf(l4, sizeof l4, "was changed.");
+        snprintf(l5, sizeof l5, "%s", l2);
+        snprintf(l6, sizeof l6, "%s", l3);
+        snprintf(l7, sizeof l7, "%s", l4);
+    } else if (pending)
         snprintf(l7, sizeof l7, "Paired devices: %d", g_nclients);
     int tn = snprintf(text, sizeof text, "id=%u\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n",
                       pending ? g_req.id : 0, l1, l2, l3, l4, l5, l6, l7);
@@ -563,6 +579,8 @@ static void write_screen(void) {
             tn += snprintf(text + tn, sizeof text - (size_t)tn, "%d|%s %s\n", g_q[i].keep, queue_verb(g_q[i].op),
                            g_q[i].title);
     }
+    if (g_xfer.active && tn < (int)sizeof text)
+        snprintf(text + tn, sizeof text - (size_t)tn, "transfer=%u\n", g_xfer.id);
     if (!strcmp(text, g_last_screen)) return;
     snprintf(g_last_screen, sizeof g_last_screen, "%s", text);
     pathf(path, sizeof path, g_state, "screen.txt");
@@ -626,7 +644,6 @@ static void aa_match(const Client *c) {
     if (g_aa_community[0]) {                      /* each of its packages: the screen follows the latest */
         snprintf(g_aa_job, sizeof g_aa_job, "%s", g_aa_community);
         g_aa_req = g_req.id;
-        g_aa_job_seen = mono_s();
     }
     if (!strcmp(g_req.app, g_aa_job)) g_aa_req = g_req.id;
     g_auto_req = g_req.id;
@@ -798,31 +815,6 @@ static int verify_installed(const char *cur, const Pkg *pkg) {
     return 0;
 }
 
-/* An update must not reset the app: files the app made itself next to its own (NetLink's setup.conf with the chosen
- * internet path and hotspot, netlink.conf, gateway-ip.txt, ...) are not in the package. Copy every top-level file of
- * the backed-up folder that the new package does not ship into the new folder (package files always win). */
-static void keep_app_files(const char *app, unsigned long stamp, const char *cur, const Pkg *pkg) {
-    if (!stamp) return;
-    char old[200];
-    backup_dir(old, sizeof old, app, stamp);
-    DIR *d = opendir(old);
-    if (!d) return;
-    void *ent;
-    while ((ent = readdir(d))) {
-        const char *name = qm_dirent_name(ent);
-        if (name[0] == '.') continue;
-        char s[256], t[256];
-        snprintf(s, sizeof s, "%s/%s", old, name);
-        if (is_dir(s)) continue;
-        unsigned i;
-        for (i = 0; i < pkg->count && strcmp(pkg->e[i].path, name); i++) {}
-        if (i < pkg->count) continue;
-        snprintf(t, sizeof t, "%s/%s", cur, name);
-        logf_("keep %s: %s", app, copy_tree(s, t) == 0 ? name : "copy failed");
-    }
-    closedir(d);
-}
-
 static int do_install(char *msg, size_t msgn) {
     char pkgpath[200], stage[200], cur[200];
     char err[96];
@@ -850,14 +842,16 @@ static int do_install(char *msg, size_t msgn) {
     if (mkdirs(g_plugins) != 0) { rm_tree(stage); snprintf(msg, msgn, "no plugins folder"); return -1; }
     unsigned long stamp;
     if (backup_current(g_pkg.name, cur, &stamp) != 0) { rm_tree(stage); snprintf(msg, msgn, "backup failed, nothing changed"); return -1; }
-    if (move_tree(stage, cur) != 0 || verify_installed(cur, &g_pkg) != 0) {
+    char old[200];
+    backup_dir(old, sizeof old, g_pkg.name, stamp);
+    if (move_tree(stage, cur) != 0 || verify_installed(cur, &g_pkg) != 0 ||
+        (stamp && copy_tree(old, cur, 1) != 0)) {
         restore_backup(g_pkg.name, cur, stamp);
         if (!stamp) rm_tree(cur);
         rm_tree(stage);
         snprintf(msg, msgn, "install failed, previous version kept");
         return -1;
     }
-    keep_app_files(g_pkg.name, stamp, cur, &g_pkg);
     backup_prune(g_pkg.name);
     unlink(pkgpath);
     snprintf(msg, msgn, "Installed %s %s - restart iDrive", g_pkg.name, g_pkg.version);
@@ -922,10 +916,10 @@ static void request_decide(unsigned id, int approve) {
         snprintf(g_req.msg, sizeof g_req.msg, "Paired %s", g_pair.name);
         break;
     }
-    case REQ_INSTALL: rc = do_install(g_req.msg, sizeof g_req.msg); g_xfer.active = 0; break;
+    case REQ_INSTALL: rc = do_install(g_req.msg, sizeof g_req.msg); break;
     case REQ_REMOVE: rc = do_remove(g_req.msg, sizeof g_req.msg); break;
     case REQ_ROLLBACK: rc = do_rollback(g_req.msg, sizeof g_req.msg); break;
-    case REQ_NBTF: rc = nbtf_install(g_req.msg, sizeof g_req.msg); g_xfer.active = 0; break;
+    case REQ_NBTF: rc = nbtf_install(g_req.msg, sizeof g_req.msg); break;
     case REQ_QUEUE: {                              /* msg = "keep 0 2 3": the ticked rows, for the client */
         size_t mn = (size_t)snprintf(g_req.msg, sizeof g_req.msg, "keep");
         g_nok = 0;
@@ -1323,8 +1317,20 @@ static void diag_snapshot(const char *dir) {      /* /bin/sh Diag/diag.sh DIR, d
     logf_("diag: snapshot started (pid %d)", (int)pid);
 }
 
+static char *diag_config(void) {
+    static char text[2 * NBTE_CONF_SIZE];
+    char conf[220], owner[180];
+    snprintf(conf, sizeof conf, "%s/Diag/diag.conf", g_plugins);
+    snprintf(owner, sizeof owner, "%s", g_data);
+    char *slash = strrchr(owner, '/');
+    if (!slash) return NULL;
+    snprintf(slash + 1, sizeof owner - (slash + 1 - owner), "diag");
+    nbte_config(text, conf, "Diag", owner, g_data);
+    return text;
+}
+
 static void diag_scan(int snapshot) {
-    char conf[220], text[4096], dir[200];
+    char dir[200];
     g_logs_len = 0;
     g_logs[0] = 0;
     snprintf(dir, sizeof dir, "%s", g_state);    /* the state dir's sibling: /dev/shmem/nbtdeck -> /dev/shmem/diag */
@@ -1332,8 +1338,7 @@ static void diag_scan(int snapshot) {
     snprintf(slash ? slash + 1 : dir, sizeof dir - (size_t)(slash ? slash + 1 - dir : 0), "diag");
     if (snapshot) diag_snapshot(dir);
     diag_add_root(dir);
-    snprintf(conf, sizeof conf, "%s/Diag/diag.conf", g_plugins);
-    if (read_small(conf, text, sizeof text) <= 0) return;
+    char *text = diag_config();
     for (char *line = text, *next; line && *line; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = 0;
@@ -1651,6 +1656,9 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         close(fd);
         memset(&g_xfer, 0, sizeof g_xfer);
         g_xfer.active = 1;
+        g_xfer.id = g_next_req++;
+        g_xfer.last_data = mono_s();
+        g_last_result[0] = 0;
         memcpy(g_xfer.client, p->client, 8);
         snprintf(g_xfer.name, sizeof g_xfer.name, "%s", name);
         g_xfer.size = size;
@@ -1670,6 +1678,8 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         int ok = fd >= 0 && lseek(fd, (off_t)off, SEEK_SET) == (off_t)off && write(fd, p->payload + 4, len) == (ssize_t)len;
         if (fd >= 0) close(fd);
         if (!ok) { respond_text(p, NDK_FAILED, "write failed", k, nn, s); return; }
+        g_xfer.last_data = mono_s();
+        if (g_aa_job[0]) g_aa_job_seen = g_xfer.last_data;
         if (off + len > g_xfer.high) g_xfer.high = off + len;
         uint8_t ack[4];
         put32(ack, off);
@@ -1679,19 +1689,18 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
     case NDK_COMMIT: {
         if (!g_xfer.active || memcmp(g_xfer.client, p->client, 8)) { respond_text(p, NDK_BAD_REQUEST, "no transfer", k, nn, s); return; }
         if (request_busy()) { respond_text(p, NDK_BUSY, "another request is waiting on the screen", k, nn, s); return; }
+        g_xfer.active = 0;  /* COMMIT ends reception before approval starts. */
         char path[200], err[96];
         uint8_t sha[32];
         uint32_t size = 0;
         pathf(path, sizeof path, g_data, "incoming.pkg");
         if (file_sha(path, sha, &size) != 0 || size != g_xfer.size || !ndk_equal(sha, g_xfer.sha, 32)) {
-            g_xfer.active = 0;
             respond_text(p, NDK_BAD_PACKAGE, "size or sha256 mismatch - send again", k, nn, s);
             return;
         }
         err[0] = 0;
         if (nbt_parse(path, &g_nbt, err, sizeof err) == 0) {          /* an NBTFoundry package (NDKNBT1) */
             if (strcmp(g_nbt.id, g_xfer.name)) {
-                g_xfer.active = 0;
                 respond_text(p, NDK_BAD_PACKAGE, "name differs from BEGIN", k, nn, s);
                 return;
             }
@@ -1712,7 +1721,6 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         }
         err[0] = 0;
         if (pkg_parse(path, &g_pkg, err, sizeof err) != 0 || strcmp(g_pkg.name, g_xfer.name)) {
-            g_xfer.active = 0;
             respond_text(p, NDK_BAD_PACKAGE, err[0] ? err : "name differs from BEGIN", k, nn, s);
             return;
         }
@@ -2058,7 +2066,8 @@ static void cloud_close(void) {
     g_cl.st = CL_IDLE;
 }
 
-/* offline: the first round tries each network stack quickly, then 30 s doubling up to 5 min */
+/* offline: the first round tries each network stack quickly, then every 30 s (NetLink often brings the internet up
+   a minute after boot; a longer back-off left Apps and App Installer offline for minutes on the car) */
 static void cloud_fail(const char *why) {
     int was_online = cloud_online();
     if ((g_cl.st == CL_CONNECT || g_cl.st == CL_SEND) && g_cl.reqn > g_cl.reqhdr) {
@@ -2071,16 +2080,13 @@ static void cloud_fail(const char *why) {
     }
     g_cl.reqn = g_cl.reqhdr = 0;
     cloud_close();
-    g_cl.fails++;
-    g_cl.online_until_ms = 0;
+    g_cl.fails++;          /* online_until_ms stays: one dropped long-poll over the ESP is no "No internet" */
     g_cl.link[0] = 0;
     g_cl.stack = (g_cl.stack + 1) % g_cl.nstacks;
     if (g_cl.fails % 3 == 0) g_cl.have_addr = 0;
     long wait = 2000;
     if (g_cl.fails > g_cl.nstacks) {
-        int k = g_cl.fails - g_cl.nstacks - 1;
-        wait = 30000L << (k > 4 ? 4 : k);
-        if (wait > 300000) wait = 300000;
+        wait = 30000;
     }
     g_cl.next_ms = now_ms() + wait;
     if (was_online || g_cl.fails == 1 || g_cl.fails == g_cl.nstacks + 1)
@@ -2329,7 +2335,6 @@ static void aa_remove(const char *app) {
 /* the install Install asked for: transfer progress, then the request's end, shown on the screen */
 static void aa_job_step(long now) {
     if (!g_aa_job[0]) return;
-    if (g_xfer.active) g_aa_job_seen = now;          /* the account is sending (this app or one it needs) */
     if (g_xfer.active && g_xfer.size && !strcmp(g_xfer.name, g_aa_job)) {
         g_aa.progress = (int)((uint64_t)g_xfer.high * 90u / g_xfer.size);
         snprintf(g_aa.status, sizeof g_aa.status, "Downloading %s", g_aa_job);
@@ -2350,7 +2355,7 @@ static void aa_job_step(long now) {
         g_aa_job[0] = 0;
         g_aa_req = 0;
         if (g_aa.mode == AA_MODE_APPS || g_aa.from_apps) aa_local_scan();
-    } else if (!g_aa_req && now - g_aa_job_seen > 180) {
+    } else if (!g_aa_req && now - g_aa_job_seen >= 180) {
         g_aa.progress = -1;
         snprintf(g_aa.error, sizeof g_aa.error, "No answer from your account (is the car online?)");
         g_aa_job[0] = 0;
@@ -2424,7 +2429,7 @@ static void aa_nav_step(long now) {
     char open_nav[48];
     char path[200];
     const char *nav;
-    g_aa.online = cloud_online();
+    g_aa.online = cloud_online() || (g_cl.st != CL_OFF && g_cl.fails <= g_cl.nstacks);   /* first round: connecting */
     if (g_aa.action == AA_ACT_PAIR) {
         g_pair_until = now + PAIR_WINDOW_S;
         set_result("Pairing open for 2 minutes");
@@ -2529,6 +2534,10 @@ static void aa_command(const char *cmd) {
         g_aa_ring = -1;
         if (!g_aa_job[0]) { g_aa.error[0] = 0; g_aa.status[0] = 0; g_aa.progress = -1; }
         if (g_cl.st == CL_OFF) snprintf(g_aa.error, sizeof g_aa.error, "This car is not online: no cloud_host in deck.conf");
+        if (g_cl.st == CL_IDLE && !cloud_online()) {   /* the owner is looking at the screen: try the cloud now */
+            g_cl.next_ms = now_ms();
+            g_cl.fails = 0;
+        }
     }
     aa_ctl_command(&g_aa, cmd, now);
     if (!strncmp(g_aa.want, "install ", 8) && strcmp(before, g_aa.want) && valid_app_name(g_aa.want + 8)) {
@@ -2541,6 +2550,18 @@ static void aa_command(const char *cmd) {
 }
 
 /* ---- screen commands -------------------------------------------------------------------------------------- */
+static void stop_transfer(const char *message) {
+    char path[200];
+    pathf(path, sizeof path, g_data, "incoming.pkg");
+    if (unlink(path) != 0) logf_("could not delete incoming.pkg");
+    g_xfer.active = 0;
+    set_result("%s", message);
+}
+
+static void transfer_tick(long now) {
+    if (g_xfer.active && now - g_xfer.last_data >= g_transfer_idle) stop_transfer(TRANSFER_STOPPED);
+}
+
 static void poll_cmd(void) {
     char path[200], buf[128];
     if (g_auto_req) {                             /* after COMMIT / REMOVE was answered: decide what the queue approved */
@@ -2558,6 +2579,9 @@ static void poll_cmd(void) {
     if (!strcmp(buf, "pair")) {
         g_pair_until = mono_s() + PAIR_WINDOW_S;
         set_result("Pairing open for 2 minutes");
+    } else if (!strncmp(buf, "cancel ", 7)) {
+        if (g_xfer.active && g_xfer.id == (unsigned)strtol(buf + 7, 0, 10))
+            stop_transfer("Transfer cancelled. Nothing was changed.");
     } else if (!strncmp(buf, "approve ", 8)) request_decide((unsigned)strtol(buf + 8, 0, 10), 1);
     else if (!strncmp(buf, "deny ", 5)) request_decide((unsigned)strtol(buf + 5, 0, 10), 0);
     else if (!strncmp(buf, "qtoggle ", 8)) {      /* "qtoggle REQ ROW": tick / untick a row of the queue on the screen */
@@ -2620,8 +2644,8 @@ static void udp_open_all(void) {
 
 /* ---- commands ----------------------------------------------------------------------------------------------- */
 static void conf_load(const char *path) {
-    char buf[1024];
-    if (read_small(path, buf, sizeof buf) < 0) return;
+    static char buf[2 * NBTE_CONF_SIZE];
+    nbte_config(buf, path, "Deck", g_data, g_data);
     char *line = buf;
     while (line && *line) {
         char *next = strchr(line, '\n');
@@ -2636,6 +2660,9 @@ static void conf_load(const char *path) {
             else if (!strcmp(k, "data") && v[0] == '/') snprintf(g_data, sizeof g_data, "%s", v);
             else if (!strcmp(k, "plugins") && v[0] == '/') snprintf(g_plugins, sizeof g_plugins, "%s", v);
             else if (!strcmp(k, "idle_exit")) g_idle_exit = strtol(v, 0, 10);
+#ifdef DECK_HOST_TEST
+            else if (!strcmp(k, "test_idle") && !strcmp(v, "3")) g_transfer_idle = 3;
+#endif
             else if (!strcmp(k, "cloud_host")) snprintf(g_cl.host, sizeof g_cl.host, "%s", v);
             else if (!strcmp(k, "cloud_port")) g_cl.port = (unsigned)strtol(v, 0, 10);
             else if (!strcmp(k, "cloud_dns") && v[0]) snprintf(g_cl.dns, sizeof g_cl.dns, "%s", v);
@@ -2681,6 +2708,27 @@ static int cmd_status(void) {
     return running ? 0 : 1;
 }
 
+static void poll_network(void) {
+    struct pollfd pfd[MAX_UDP + 1];
+    for (int i = 0; i < g_nudp; i++) { pfd[i].fd = g_udp[i]; pfd[i].events = NDK_POLLIN; pfd[i].revents = 0; }
+    short cev = 0;
+    int cfd = cloud_fd(&cev), np = g_nudp;
+    if (cfd >= 0) { pfd[np].fd = cfd; pfd[np].events = cev; pfd[np].revents = 0; np++; }
+    int r = poll(pfd, (unsigned)np, 250);
+    if (r < 0 && NDK_ERRNO != NDK_EINTR) usleep(100000);
+    if (g_xfer.active) poll_cmd();
+    transfer_tick(mono_s());
+    for (int i = 0; r > 0 && i < g_nudp; i++) {
+        if (!pfd[i].revents) continue;
+        uint8_t data[NDK_HDR + NDK_MAX_PAYLOAD + NDK_MAC + 16];
+        struct sockaddr_in from;
+        socklen_t fl = sizeof from;
+        ssize_t k = recvfrom(g_udp[i], data, sizeof data, 0, (struct sockaddr *)&from, &fl);
+        if (k > 0) handle_packet(g_udp[i], data, (unsigned)k, &from, fl);
+    }
+    cloud_step(cfd >= 0 && r > 0 ? pfd[g_nudp].revents : 0);
+}
+
 static int cmd_serve(const char *conf, unsigned port_override, const char *data_o, const char *plugins_o) {
     char path[200], buf[32];
     mkdir(g_state, 0777);                          /* the HMI screen writes cmd here */
@@ -2689,6 +2737,7 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
     pathf(path, sizeof path, g_state, "deck.pid");
     snprintf(buf, sizeof buf, "%d\n", (int)getpid());
     write_atomic(path, buf, strlen(buf), 0644);
+    if (data_o[0]) snprintf(g_data, sizeof g_data, "%s", data_o);
     conf_load(conf);
     if (port_override) g_port = port_override;
     if (data_o[0]) snprintf(g_data, sizeof g_data, "%s", data_o);
@@ -2696,6 +2745,7 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
     uint8_t probe[4];
     if (random_bytes(probe, 4) != 0) { logf_("no /dev/urandom - refusing to run"); return 1; }
     mkdirs(g_data);
+    if (diag_installed()) diag_config();
     clients_load();
     aa_ctl_init(&g_aa);
     g_aa.list_layout = g_aa_list_layout;
@@ -2706,22 +2756,7 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
     g_last_activity = mono_s();
     write_screen();
     for (;;) {
-        struct pollfd pfd[MAX_UDP + 1];
-        for (int i = 0; i < g_nudp; i++) { pfd[i].fd = g_udp[i]; pfd[i].events = NDK_POLLIN; pfd[i].revents = 0; }
-        short cev = 0;
-        int cfd = cloud_fd(&cev), np = g_nudp;
-        if (cfd >= 0) { pfd[np].fd = cfd; pfd[np].events = cev; pfd[np].revents = 0; np++; }
-        int r = poll(pfd, (unsigned)np, 250);
-        if (r < 0 && NDK_ERRNO != NDK_EINTR) usleep(100000);
-        for (int i = 0; r > 0 && i < g_nudp; i++) {
-            if (!pfd[i].revents) continue;
-            uint8_t data[NDK_HDR + NDK_MAX_PAYLOAD + NDK_MAC + 16];
-            struct sockaddr_in from;
-            socklen_t fl = sizeof from;
-            ssize_t k = recvfrom(g_udp[i], data, sizeof data, 0, (struct sockaddr *)&from, &fl);
-            if (k > 0) handle_packet(g_udp[i], data, (unsigned)k, &from, fl);
-        }
-        cloud_step(cfd >= 0 && r > 0 ? pfd[g_nudp].revents : 0);
+        poll_network();
         poll_cmd();
         aa_tick();
         long now = mono_s();
@@ -2754,7 +2789,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = (unsigned)strtol(argv[++i], 0, 10);
         else { printf("unknown option %s\n", argv[i]); return 64; }
     }
-    if (!conf[0]) pathf(conf, sizeof conf, g_state, "deck.conf");
+    if (!conf[0]) {
+        pathf(conf, sizeof conf, g_state, "deck.conf");
+        if (access(conf, F_OK)) {
+            const char *root = plugins_o[0] ? plugins_o : g_plugins;
+            snprintf(conf, sizeof conf, "%s/Deck/deck.conf", root);
+        }
+    }
     if (!strcmp(cmd, "serve")) return cmd_serve(conf, port, data_o, plugins_o);
     if (!strcmp(cmd, "stop")) return cmd_stop();
     if (!strcmp(cmd, "status")) return cmd_status();

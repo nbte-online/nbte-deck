@@ -8,6 +8,7 @@
       <raAction id="601" />
       <raAction id="602" />
       <raAction id="603" />
+      <raAction id="610" />
       <raAction id="604" />
       <hmiAction id="605" target="660" />
       <hmiAction id="606" target="670" />
@@ -291,6 +292,7 @@
           <button id="687" action="607" text="Review queue" />
           <button id="681" action="602" text="Approve" />
           <button id="682" action="603" text="Deny" />
+          <button id="679" action="610" text="Cancel" />
           <button id="688" action="608" text="Add apps" />
           <button id="683" action="601" text="Pair new device" />
           <button id="686" action="606" text="Status" />

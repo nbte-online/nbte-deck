@@ -1,0 +1,16 @@
+{
+  "name": "Deck",
+  "version": "1.6.19",
+  "sha256": "318650db1934bfce944c7bab4ef12b75863260cf755a3210a5200de3b9b1f3dd",
+  "bytes": 556906,
+  "files": 9,
+  "released": "2026-12-16",
+  "notes": [
+    "Any number of home cards with Contents and order kept across restarts",
+    "Updates: one approval for the whole queue, stalled transfers stop after 60 s, owner files kept",
+    "Apps tile and pending updates"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}
