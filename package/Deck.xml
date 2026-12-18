@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Deck: "App Installer" in Vehicle Info. Ids shared with src/deck_app.cpp. -->
+<!-- Deck: "App Installer" in the ConnectedDrive apps menu (state 50). Ids shared with src/deck_app.cpp. -->
 <pluginApps>
-  <pluginApp applicationType="Custom" applicationWeight="213" entryButtonFocusID="32765" insertStateID="3" text="App Installer">
+  <pluginApp applicationType="Custom" applicationWeight="213" entryButtonFocusID="32765" insertAfterFocusID="7514" insertStateID="50" text="App Installer">
     <entryButton id="6" action="600" />
     <actions>
       <hmiAction id="600" target="650" />
@@ -248,6 +248,17 @@
       <raDataModel id="2311" />
       <raBoolModel id="2306" />
       <raDataModel id="2312" />
+      <textIdModel id="2313" textId="1" />
+      <textIdModel id="2314" textId="2" />
+      <textIdModel id="2315" textId="3" />
+      <textIdModel id="2316" textId="4" />
+      <textIdModel id="2317" textId="5" />
+      <textIdModel id="2318" textId="6" />
+      <textIdModel id="2319" textId="7" />
+      <textIdModel id="2320" textId="8" />
+      <textIdModel id="2321" textId="9" />
+      <textIdModel id="2322" textId="10" />
+      <textIdModel id="2323" textId="11" />
       <raDataModel id="612" />
       <raDataModel id="613" />
       <raDataModel id="614" />
@@ -289,17 +300,17 @@
           <label id="672" model="612" text=" "><properties><property id="2" value="false"/></properties></label>
           <label id="673" model="613" text=" "><properties><property id="2" value="false"/></properties></label>
           <label id="674" model="614" text=" "><properties><property id="2" value="false"/></properties></label>
-          <button id="687" action="607" text="Review queue" />
-          <button id="681" action="602" text="Approve" />
-          <button id="682" action="603" text="Deny" />
-          <button id="679" action="610" text="Cancel" />
-          <button id="688" action="608" text="Add apps" />
-          <button id="683" action="601" text="Pair new device" />
-          <button id="686" action="606" text="Status" />
-          <button id="689" action="609" text="Widget tile" />
-          <button id="536" action="535" text="Contents of main menu" />
-          <button id="685" action="605" text="How to" />
-          <button id="684" action="604" text="Forget all devices" />
+          <button id="687" action="607" model="2313" text="Review queue" />
+          <button id="681" action="602" model="2314" text="Approve" />
+          <button id="682" action="603" model="2315" text="Deny" />
+          <button id="679" action="610" model="2316" text="Cancel" />
+          <button id="688" action="608" model="2317" text="Add apps" />
+          <button id="683" action="601" model="2318" text="Pair new device" />
+          <button id="686" action="606" model="2319" text="Status" />
+          <button id="689" action="609" model="2320" text="Widget tile" />
+          <button id="536" action="535" model="2321" text="Contents of main menu" />
+          <button id="685" action="605" model="2322" text="How to" />
+          <button id="684" action="604" model="2323" text="Forget all devices" />
           <label id="678" model="618" text="App Installer"><properties><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>

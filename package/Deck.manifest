@@ -8,6 +8,7 @@
     <dependencies><pluginAppConnector>
       <type>Etch</type><id>412</id><asyncCallbacks>yes</asyncCallbacks>
     </pluginAppConnector></dependencies>
-    <parameters><DescFile>{pluginDir}/Deck.xml</DescFile></parameters>
+    <parameters><DescFile>{pluginDir}/Deck.xml</DescFile>
+      <TextDBFile>{pluginDir}/Deck_ALL_Texts.zip</TextDBFile></parameters>
   </config>
 </plugin>

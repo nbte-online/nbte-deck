@@ -88,6 +88,7 @@ static int pump(long now) {
     }
     int len = nl_receive(raw);
     if (len < 0) return -1;
+    if (!len) { usleep(5000); return 0; }      /* idle: a driver that answers empty at once must not spin the CPU */
     int n = unwrap(raw, len, &frame);
     return n ? received(frame, n) : 0;
 }

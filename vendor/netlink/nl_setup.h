@@ -25,6 +25,8 @@ int nl_path_needs_hotspot(int path);            /* the paths that need the hotsp
 
 enum { NL_USB_NCM, NL_USB_MAIN, NL_USB_ECM, NL_USB_MODE, NL_USB_IPHETH, NL_USB_VARIANTS };
 #define NL_USB_ALL_FAILED ((1 << NL_USB_VARIANTS) - 1)
+/* Variants that touch the head unit's own network stack or the iPhone's USB mode: skipped unless usb_risky=1 */
+#define NL_USB_RISKY ((1 << NL_USB_MAIN) | (1 << NL_USB_MODE))
 
 /* What the daemon found on the head unit for the chosen path. */
 typedef struct {

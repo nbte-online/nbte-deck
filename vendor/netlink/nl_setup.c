@@ -165,8 +165,8 @@ static void plan_lte(Builder *b, const NlFacts *f) {
 
 static void plan_iphone(Builder *b, const NlFacts *f) {
     static const char *const labels[] = {
-        "Variant A: NCM driver, own stack", "Variant B: NCM driver, main stack", "Variant C: ECM driver",
-        "Variant D: Switch the iPhone USB mode", "Variant E: Own ipheth driver"
+        "Variant A: NCM driver, own stack", "Variant B: main stack (lab only)", "Variant C: ECM driver",
+        "Variant D: USB mode switch (lab only)", "Variant E: Own ipheth driver"
     };
     NlPlan *p = b->p;
     if (step(b, "Plug in the iPhone", f->usb_found))

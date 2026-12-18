@@ -31,6 +31,8 @@ static struct {
     char data[160];             /* owner state: /var/opt/netlink on the car */
     char deck_backup[160];      /* App Installer backups of old plugin folders: <dir>/NetLink.<stamp>/ */
     char tool_dir[160];         /* tests and the emulator: take the system tools only from here */
+    int usb_risky;              /* 1 = also try iPhone variants B and D (lab only, NL_USB_RISKY) */
+    int esp_quiet_ms;           /* no ESP32 reply this long: restart the pump (tests shorten it) */
 } K;
 
 static char g_dir[200];
@@ -63,7 +65,10 @@ static char g_ip_seen[16];
 static char g_last_screen[1024];
 static char g_out[BIG];
 static int g_serial, g_ser_vid, g_ser_did;  /* esp-usb: a USB-serial ESP32 (no CDC network): SLIP over tun0 */
-static int g_serusb_pid, g_slip_pid, g_usb_kind_known;
+static int g_serusb_pid, g_slip_pid, g_usb_kind_known, g_slip_restarts;
+static long g_slip_at;                  /* nl_now_ms() when the pump started */
+static int g_hotspot_new;               /* a hotspot was just entered: send it, even the same name (new password) */
+#define ESP_QUIET_MS 45000              /* the pump asks `status` every 10 s: this long without a reply = dead link */
 
 void nl_setup_conf_defaults(void) {
     memset(&K, 0, sizeof K);
@@ -82,6 +87,7 @@ void nl_setup_conf_defaults(void) {
     snprintf(K.esp_path, sizeof K.esp_path, "/nbte/hotspot");
     snprintf(K.esp_local, sizeof K.esp_local, "192.168.7.2");
     K.serial_baud = 921600;
+    K.esp_quiet_ms = ESP_QUIET_MS;
 }
 
 int nl_setup_conf_key(const char *k, const char *v) {
@@ -100,6 +106,8 @@ int nl_setup_conf_key(const char *k, const char *v) {
     if (!strcmp(k, "usb_instance")) { K.usb_instance = (int)strtol(v, 0, 10); return 1; }
     if (!strcmp(k, "esp_port")) { K.esp_port = (unsigned)strtol(v, 0, 10); return 1; }
     if (!strcmp(k, "serial_baud")) { K.serial_baud = (unsigned)strtol(v, 0, 10); return 1; }
+    if (!strcmp(k, "esp_quiet")) { K.esp_quiet_ms = (int)strtol(v, 0, 10) * 1000; return 1; }
+    if (!strcmp(k, "usb_risky")) { K.usb_risky = !strcmp(v, "1"); return 1; }
     return 0;
 }
 
@@ -301,6 +309,7 @@ static void load_conf(void) {
         }
         line = next;
     }
+    if (g_winner && !K.usb_risky && (NL_USB_RISKY >> (g_winner - 'A') & 1)) g_winner = 0;
     memset(text, 0, sizeof text);
 }
 
@@ -431,8 +440,36 @@ static int usb_scan(int *bus, int *dev) {
     return 0;
 }
 
-/* esp-usb over a USB-serial cable: the pump runs and the link has our address */
-static int serial_up(void) { return g_serial && nl_pid_alive(g_slip_pid); }
+/* the ESP32 answered `status` lately: the pump writes esp-status on every reply */
+static char g_heard[24];                 /* the pump's reply count (esp-heard) as last seen */
+static long g_heard_at;                  /* nl_now_ms() when it last changed */
+
+/* the ESP32 answered within esp_quiet: the pump counts its status replies in esp-heard (no stat() on QNX here) */
+static int esp_fresh(void) {
+    char path[200], text[24] = "";
+    nl_state_path(path, sizeof path, "esp-heard");
+    if (nl_read_file(path, text, sizeof text) > 0 && strcmp(text, g_heard)) {
+        snprintf(g_heard, sizeof g_heard, "%s", text);
+        g_heard_at = nl_now_ms();
+    }
+    return g_heard_at && nl_now_ms() - g_heard_at < K.esp_quiet_ms;
+}
+
+/* A live pump alone is not a link: after a head unit restart the ESP32 may still boot, or the serial port hangs
+ * (car 2026-12-18: no link until one more restart). No reply for esp_quiet: restart the pump, every second
+ * time the USB serial driver too, so the port is found again. */
+static int serial_up(void) {
+    if (!g_serial || !nl_pid_alive(g_slip_pid)) return 0;
+    if (esp_fresh() || nl_now_ms() - g_slip_at < K.esp_quiet_ms) return 1;
+    status("ESP32 does not answer: restarting the link");
+    nl_pid_stop(g_slip_pid);
+    g_slip_pid = 0;
+    if (++g_slip_restarts % 2 == 0) {
+        nl_pid_stop(g_serusb_pid);
+        g_serusb_pid = 0;
+    }
+    return 0;
+}
 
 /* the ESP32 already keeps our hotspot (NVS, survives its restarts): no need to send the password again */
 static int esp_has_hotspot(void) {
@@ -554,8 +591,8 @@ static void probe(int online, const char *local_ip, int checks) {
         if (F.usb_stack && !g_serial && !g_usb_kind_known) g_usb_kind_known = usb_scan(&bus, &dev) || g_serial;
         if (g_serial) F.usb_stack = F.usb_stack && serial_up();
         F.usb_found = F.usb_stack || usb_scan(&bus, &dev) || g_serial;
-        if (g_serial && F.usb_stack && !F.esp_told) F.esp_told = esp_has_hotspot();
-        if (g_serial && F.usb_stack && esp_online()) F.hotspot_known = F.esp_told = 1;
+        if (g_serial && F.usb_stack && !F.esp_told && !g_hotspot_new) F.esp_told = esp_has_hotspot();
+        if (g_serial && F.usb_stack && !g_hotspot_new && esp_online()) F.hotspot_known = F.esp_told = 1;
         if (g_serial && F.usb_stack && !F.online) esp_note();
     }
     if (g_path == NL_PATH_WIFI) F.joined = nl_pid_alive(g_wpa_pid);
@@ -707,6 +744,14 @@ static void start_serial(void) {
     nl_state_path(state, sizeof state, "");
     if (state[0] && state[strlen(state) - 1] == '/') state[strlen(state) - 1] = 0;
     const char *pump[] = {self, "slip", "--tty", tty, "--tun", tun, "--state", state, 0};
+    char old[200];
+    nl_state_path(old, sizeof old, "esp-status");
+    unlink(old);                                   /* replies of an earlier pump say nothing about this link */
+    nl_state_path(old, sizeof old, "esp-heard");
+    unlink(old);
+    g_slip_at = nl_now_ms();
+    g_heard[0] = 0;
+    g_heard_at = 0;
     g_slip_pid = nl_spawn(pump, 0);
     if (g_slip_pid < 0) status("Cannot start the SLIP pump");
     else status("ESP32 link %s <-> %s", tty, tun);
@@ -933,6 +978,8 @@ static void phone_address(int online, const char *local_ip, int checks) {
 }
 
 static void phone_probe(int online, const char *local_ip, int checks) {
+    /* B loads a driver into the main io-pkt (stock CarPlay's stack) and D re-enumerates the iPhone: never on a car */
+    if (!K.usb_risky) F.usb_failed |= NL_USB_RISKY;
     if (F.usb_failed == NL_USB_ALL_FAILED || nl_now_ms() < g_phone.resume) return;
     if (g_phone.resume) {
         if (!usb_scan(0, 0)) { F.usb_found = 0; return; }
@@ -943,6 +990,7 @@ static void phone_probe(int online, const char *local_ip, int checks) {
         F.usb_found = usb_scan(0, 0);
         if (!F.usb_found) return;
         F.usb_variant = g_winner ? g_winner - 'A' : 0;
+        if (F.usb_failed >> F.usb_variant & 1) F.usb_variant = 0;
     }
     if (!g_phone.deadline) {
         g_phone.deadline = nl_now_ms() + 20000;
@@ -1025,6 +1073,7 @@ static void tell_esp_serial(void) {
     nl_state_path(cmd_path, sizeof cmd_path, "esp-cmd");
     if (nl_read_file(reply_path, reply, sizeof reply) > 0 && strstr(reply, "ok wifi")) {
         F.esp_told = 1;
+        g_hotspot_new = 0;
         unlink(reply_path);
         status("ESP32 has the hotspot");
         return;
@@ -1048,6 +1097,7 @@ static void tell_esp(void) {
     memset(psk, 0, sizeof psk);
     if (F.esp_told) status("ESP32 has the hotspot");
     else status("ESP32: %s", err);
+    if (F.esp_told) g_hotspot_new = 0;
 }
 
 static void join_hotspot(void) {
@@ -1229,6 +1279,7 @@ static void handle_request(void) {
             snprintf(g_ssid, sizeof g_ssid, "%s", arg);
             snprintf(g_psk, sizeof g_psk, "%s", pass);
             F.esp_told = 0;
+            g_hotspot_new = 1;
             if (nl_pid_alive(g_wpa_pid)) { nl_pid_stop(g_wpa_pid); g_wpa_pid = 0; }    /* rejoin with the new one */
             save_conf();
             status("Hotspot saved: %s", g_ssid);

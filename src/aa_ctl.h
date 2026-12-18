@@ -59,7 +59,8 @@ typedef struct {
     char target[33];                         /* the app of action OPEN / REMOVE */
     char code[16];                           /* the Connect card: the web code deck-qnx shows, "" = none yet */
     int code_s;                              /* seconds the code is still good for */
-    char status[120], error[120];
+    char status[240], error[240];
+    char note[320];                          /* a headless app's card: deck-qnx's line about it, "" = none */
     char cat[AA_CAT_CAP];                    /* the last complete catalog */
     char incoming[AA_CAT_CAP];
     uint32_t incoming_total;
@@ -110,6 +111,8 @@ int aa_ctl_count(const AaCtl *a);
 int aa_ctl_field(const AaCtl *a, int row, int field, char *out, size_t n);
 /* The card's buttons (AA_BTN_*), in order; returns how many. */
 int aa_ctl_buttons(const AaCtl *a, int *out);
+/* the selected app has no screen (headless=yes): its tile shows its card, no Open */
+int aa_ctl_headless(const AaCtl *a);
 /* The focused button: an index into aa_ctl_buttons, AA_BUTTON_LAST and other values out of range clamped. */
 int aa_ctl_button(const AaCtl *a);
 /* How deep the window is, for the plugin's HMI states: 0 the tiles, 1 a card or the store opened from apps, 2 both. */

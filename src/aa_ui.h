@@ -27,7 +27,7 @@
 #define AA_MAX_APPS 40
 
 typedef struct {
-    char id[32], name[48], summary[160], installed[24], latest[24];
+    char id[32], name[96], summary[400], installed[24], latest[24];   /* bytes: Cyrillic takes 2 a letter */
     int good, bad;                                         /* the site's ratings, 0 0 = none */
     int attention;
     char reason[41];
@@ -37,7 +37,8 @@ typedef struct {
 #define AA_MAX_BUTTONS 4
 
 typedef struct {
-    char account[64], status[120], error[120], code[16];   /* code: the Connect card's web code */
+    char account[64], status[240], error[240], code[16];   /* code: the Connect card's web code */
+    char note[320];                                       /* a headless app's card: what deck-qnx says about it */
     char link[12];                                         /* "wait" | "offline" before the site answered, "" after */
     AaApp apps[AA_MAX_APPS];
     int napps, card, sel, button, progress, restart, list;   /* list: the plain list instead of the grid */

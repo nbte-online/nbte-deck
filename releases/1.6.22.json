@@ -1,0 +1,14 @@
+{
+  "name": "Deck",
+  "version": "1.6.22",
+  "sha256": "21d320a87ab130fc7599f66840bbfbd37c00ec6a9704be8f0979ae000f771566",
+  "bytes": 578744,
+  "files": 10,
+  "released": "2026-12-18",
+  "notes": [
+    "App Installer buttons in the HMI language (Russian included); Add apps title fits beside its tabs; Apps and App Installer show as installed in the store; custom home cards are off by default"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

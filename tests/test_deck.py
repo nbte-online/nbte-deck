@@ -9,6 +9,7 @@ import hashlib
 import io
 import os
 import random
+import re
 import shutil
 import socket
 import struct
@@ -416,10 +417,20 @@ class DeckTest(unittest.TestCase):
         # nothing was ever put on the screen:
         self.assertTrue(self.screen.text().startswith("id=0\n"))
 
+    def test_translations_keep_conversions(self):
+        """aa_lang.c: a Russian format takes the same arguments in the same order as its English one"""
+        src = open(os.path.join(DECK, "src", "aa_lang.c"), encoding="utf-8").read()
+        pairs = re.findall(r'\{\s*"((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)*)"\s*\}', src)
+        self.assertGreater(len(pairs), 50)
+        conv = re.compile(r"%l?[sd]")
+        for en, ru in pairs:
+            self.assertEqual(conv.findall(en), conv.findall(ru), en)
+        self.assertEqual(len({en for en, _ in pairs}), len(pairs), "an English text twice")
+
     def test_transfer_timers(self):
         exe = os.path.join(self.tmp, "timers")
         subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-D_DARWIN_C_SOURCE", "-Ivendor/nbte/c", "-Isrc",
-                        "tests/transfer_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/ndk_crypto.c",
+                        "tests/transfer_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/aa_lang.c", "src/ndk_crypto.c",
                         "vendor/netlink/nl_core.c", "-o", exe], cwd=DECK, check=True)
         subprocess.run([exe], cwd=self.tmp, check=True)
 

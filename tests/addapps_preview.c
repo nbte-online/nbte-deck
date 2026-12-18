@@ -1,8 +1,10 @@
 /* addapps_preview.c - host tool: draws the "Add apps" screen from a model file into a PNG (design review, tests).
- *   addapps_preview MODEL.txt OUT.png [FONT.ttf] [WIDTH HEIGHT]   (no font: the built-in bitmap font) */
+ *   addapps_preview MODEL.txt OUT.png [FONT.ttf] [WIDTH HEIGHT]   (no font: the built-in bitmap font)
+ *   AA_LANG=ru: the texts in Russian */
 #include <stdio.h>
 #include <stdlib.h>
 #include "aa_ui.h"
+#include "aa_lang.h"
 
 static unsigned char *slurp(const char *path, long *len) {
     FILE *fp = fopen(path, "rb");
@@ -19,6 +21,7 @@ static unsigned char *slurp(const char *path, long *len) {
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s MODEL OUT.png [FONT] [W H]\n", argv[0]); return 2; }
+    aa_lang_set(getenv("AA_LANG"));
     int w = argc > 5 ? atoi(argv[4]) : 1440, h = argc > 5 ? atoi(argv[5]) : 540;
     long len = 0, flen = 0;
     char *model = (char *)slurp(argv[1], &len);

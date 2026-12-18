@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #endif
+#include "aa_lang.h"
 #include "aa_home.h"
 
 static const char *const SIZE_NAMES[] = {"small", "wide", "big"};
@@ -182,13 +183,13 @@ int aa_home_back(AaHome *h, int *sel) {
 }
 
 const char *aa_home_label(const AaHome *h, int tile, int button) {
-    static char size[24];
+    static char size[64];
     const AaHomeTile *t = tile >= 0 && tile < h->n ? &h->t[tile] : 0;
     switch (button) {
     case AA_HBTN_MOVE: return "Move";
     case AA_HBTN_SHOW: return t && !t->on ? "Show" : "Hide";
     case AA_HBTN_SIZE:
-        snprintf(size, sizeof size, "Size: %s", aa_home_size_name(t ? t->size : 0));
+        snprintf(size, sizeof size, aa_tr("Size: %s"), aa_tr(aa_home_size_name(t ? t->size : 0)));
         return size;
     default: return "Done";
     }

@@ -71,16 +71,8 @@ static const char *local_line(const AaCtl *a, const char *id) {
 /* Apps itself (its own list opening it loops) and App Installer (the list's first tile): never a row of Apps */
 int aa_ctl_hidden_in_apps(const char *id) { return !strcmp(id, "Apps") || !strcmp(id, "Deck"); }
 
-/* an official catalog app that is not on the unit: Apps lists it after the installed ones, to get */
-static int official_missing(const AaCtl *a, const char *line) {
-    char id[40], tab[4];
-    line_field(line, 1, id, sizeof id);
-    line_field(line, 6, tab, sizeof tab);
-    return strcmp(tab, "c") != 0 && !aa_ctl_hidden_in_apps(id) && !local_line(a, id);
-}
-
-/* start of the row-th shown "app" line, 0 when none. Apps: the installed list, then the official apps not on the
- * unit; the store: the shown tab's. */
+/* start of the row-th shown "app" line, 0 when none. Apps: only the installed apps (2026-12-18, owner: apps not
+ * on the unit belong to App Installer's store); the store: the shown tab's. */
 static const char *app_line(const AaCtl *a, int row) {
     if (a->mode == AA_MODE_HOME) return 0;          /* Home has its own tiles (a->hm) */
     if (a->mode == AA_MODE_STORE) {
@@ -92,8 +84,6 @@ static const char *app_line(const AaCtl *a, int row) {
     for (const char *p = a->local; *p; p = next_line(p))
         if (!strncmp(p, "app\t", 4) && !(line_field(p, 1, id, sizeof id) == 0 && aa_ctl_hidden_in_apps(id))
             && row-- == 0) return p;
-    for (const char *p = a->cat; *p && a->mode == AA_MODE_APPS; p = next_line(p))
-        if (!strncmp(p, "app\t", 4) && official_missing(a, p) && row-- == 0) return p;
     return 0;
 }
 
@@ -187,6 +177,7 @@ int aa_ctl_field(const AaCtl *a, int row, int field, char *out, size_t n) {
         snprintf(out, n, "-");
         return 0;
     }
+    if (p == mine && field == 3 && line_field(p, 3, out, n) == 0 && out[0] && strcmp(out, "-")) return 0;
     if (p == mine && (field == 3 || field >= 5)) {
         const char *c = cat_line(a, id);
         return c ? line_field(c, field, out, n) : -1;
@@ -211,6 +202,15 @@ static int installed(const AaCtl *a) {
     return have[0] && strcmp(have, "-") != 0;
 }
 
+/* the selected app has no screen of its own (nbtapp.ini headless=yes, field 7 of its local line): no Open, the
+ * tile shows its card with deck-qnx's note instead (Diag: what its logs hold) */
+int aa_ctl_headless(const AaCtl *a) {
+    char id[33], h[12];
+    if (aa_ctl_field(a, a->sel - 1, 1, id, sizeof id) != 0) return 0;
+    const char *mine = local_line(a, id);
+    return mine && line_field(mine, 7, h, sizeof h) == 0 && !strcmp(h, "headless");
+}
+
 int aa_ctl_buttons(const AaCtl *a, int *out) {
     int n = 0;
     char id[33];
@@ -218,7 +218,7 @@ int aa_ctl_buttons(const AaCtl *a, int *out) {
     if (!installed(a)) out[n++] = AA_BTN_INSTALL;
     else {                                           /* the same card in Apps and in the store */
         aa_ctl_field(a, a->sel - 1, 1, id, sizeof id);
-        out[n++] = AA_BTN_OPEN;
+        if (!aa_ctl_headless(a)) out[n++] = AA_BTN_OPEN;
         if (has_update(a)) out[n++] = AA_BTN_UPDATE;
         if (strcmp(id, "Deck") && strcmp(id, "Apps")) out[n++] = AA_BTN_REMOVE;   /* the manager and the installer stay */
     }
@@ -295,6 +295,12 @@ static int store_card(AaCtl *a, const char *id) {
 static int press_apps_tile(AaCtl *a) {
     char id[33];
     if (aa_ctl_field(a, a->sel - 1, 1, id, sizeof id) != 0 || !id[0]) return 0;
+    if (installed(a) && aa_ctl_headless(a)) {         /* no screen: its card here at once, with the note */
+        a->card = AA_CARD_APP;
+        a->confirm = 0;
+        a->button = 0;
+        return 1;
+    }
     if ((installed(a) && strcmp(id, "Apps")) || id[0] == '@') {   /* "@N": a stock section of the home screen */
         snprintf(a->target, sizeof a->target, "%s", id);
         a->action = AA_ACT_OPEN;
@@ -469,7 +475,7 @@ int aa_ctl_consents(AaCtl *a, const char *app, long now) {
 /* the shown apps as model lines: "app id name summary installed latest good bad [count reason]" */
 static int model_apps(const AaCtl *a, char *out, size_t n) {
     int k = 0;
-    char f[9][164];
+    char f[9][404];
     for (int r = 0; app_line(a, r) && k < (int)n; r++) {
         for (int i = 1; i <= 8; i++) aa_ctl_field(a, r, i, f[i], sizeof f[i]);
         const char *mine = local_line(a, f[1]);
@@ -544,6 +550,7 @@ int aa_ctl_model(const AaCtl *a, char *out, size_t n) {
     if (!aa_ctl_known(a)) ADD("link\t%s\n", a->online ? "wait" : "offline");
     if (a->card == AA_CARD_CONNECT && a->code[0]) ADD("code\t%s\t%d\n", a->code, a->code_s);
     if (a->status[0]) ADD("status\t%s\n", a->status);
+    if (a->card == AA_CARD_APP && a->note[0]) ADD("note\t%s\n", a->note);
     if (a->error[0]) ADD("error\t%s\n", a->error);
 #undef ADD
     return k;

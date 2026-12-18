@@ -89,6 +89,17 @@ void alog(const char* fmt, ...) {
 
 void logLine(const char* line) { alog("aa %s", line); }
 
+// The main screen's buttons are textIdModels 2313.. (res/Deck.xml, texts in res/make_texts.py): the HMI shows char
+// strings as Latin-1, a TextDB id in its own language. The status lines stay English for that reason. The language
+// still goes to deck-qnx and addapps (they draw their own text, apps/deck/src/aa_lang.c).
+void showLanguage() {
+    static int last = -2;
+    int number = nbte::hmiLanguageNumber();
+    if (number != last) alog("hmi language %d -> %s", number, nbte::hmiLanguage());
+    last = number;
+    nbte::deckWriteLanguage();
+}
+
 void setStatus(bmw::PluginApp* app, const char* text, int seconds) {
     app->updateModel(kStatusModel, text);
     g_pairStatus = false;
@@ -366,7 +377,34 @@ void saveMovedCards();
 void cardTitles();
 bool writeText(const char* path, const char* text, int len);
 
+/* T57 home cards (the new cards, their order and our Contents of main menu) patch the HMI at run time and are not
+ * tried on a car yet (2026-12-18: they crashed the owner's unit). Only with the flag file /var/opt/nbtdeck/cards-on,
+ * which nothing on the car makes: without it the HMI keeps its stock six cards and its own Contents of main menu. */
+bool cardsOn() {
+    static int on = -1;
+    if (on < 0) on = access("/var/opt/nbtdeck/cards-on", 0) == 0;
+    return on == 1;
+}
+
+/* Without the home cards: only the moves that need no patched card (a Home state the plugin asked for, MENU to the
+ * owner's own Home, the knob on the Communication tile opening Apps). */
+int cardsOffRequest(void* manager, int state, int a, int b, unsigned from) {
+    g_lastState = state;
+    if (from == kPluginEvent && g_nextState) {
+        int next = g_nextState;
+        g_nextState = 0;
+        return g_stateRequest(manager, next, a, b);
+    }
+    if (state == kMainMenu && from == kMenuKey && g_ownHome && nbte::callApp("Apps", "nbte_open_home")) return 1;
+    if (state == kCommunicationMenu && from == kMenuEntryOpen && nbte::kHomeTiles[g_tile].state == 2162 &&
+        nbte::openApp("Apps"))
+        return 1;
+    return g_stateRequest(manager, state, a, b);
+}
+
 int onStateRequest(void* manager, int state, int a, int b) {
+    unsigned caller = reinterpret_cast<unsigned>(__builtin_return_address(0));
+    if (!cardsOn()) return cardsOffRequest(manager, state, a, b, caller);
     if (g_padMgr) addExtraPads(g_padMgr);
     if (g_cardsDirty && g_cardMgr) g_cardsDirty = false, addExtraPads(g_cardMgr);
     else saveMovedCards();
@@ -793,6 +831,7 @@ void seeAllPaging() {
  * onStateRequest (HMI thread) while a layout is still being read. */
 void addExtraPads(unsigned mgr) {
     static unsigned order[16];
+    if (!cardsOn()) return;
     unsigned count = readPadOrder(order, 16);
     if (!count) return;
     unsigned factory = uiFactory();
@@ -1783,6 +1822,7 @@ void aaNavPoll(bmw::PluginApp* app) { nbte::deckPoll(g_aa, app); }
 // focus is what tells the window to go.
 bool onMainFocus(void*, const bmw::Parcel&) {
     alog("main focus");
+    showLanguage();
     nbte::deckClose(g_aa);                       // 710 stays "shown": the preview pane still shows it
     if (g_live) { ensureServer(); g_shown[0] = 0; showStatus(g_live); startPolling(g_live); }
     return true;
@@ -1839,6 +1879,7 @@ bool appOnInit(bmw::PluginApp* self) {
     contents.stub = &onContentsShown;
     self->addHandler(kCardsState, bmw::kHandlerShown, contents);
     bool ok = self->onInit();
+    showLanguage();
     nbte::deckFind();
     if (nbte::deckPid()) sendCmd("aa close");   // a new HMI: an Add apps window of the last one must not stay up
     setStatus(self, kStatusIdle, 0);

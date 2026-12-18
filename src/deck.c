@@ -51,8 +51,9 @@
 #include "nbte_attention.h"
 #include "nbte_config.h"
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
+#include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.21"
+#define DECK_VERSION "1.6.22"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -1282,6 +1283,7 @@ static void diag_add_root(const char *root) {
     closedir(d);
 }
 
+static long g_logs_read_at;                       /* mono_s of the site's last LOGS (Diag's card says it) */
 static long g_snap_at;                             /* when diag.sh was last started (a fresh snapshot is not re-made) */
 
 static void diag_snapshot(const char *dir) {      /* /bin/sh Diag/diag.sh DIR, detached, output only into DIR */
@@ -1878,7 +1880,7 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         if (!diag_installed()) { respond_text(p, NDK_NOT_ALLOWED, "Diag is not installed", k, nn, s); return; }
         uint32_t off = le32(p->payload);
         if (p->type == NDK_LOGS) {
-            if (off == 0) diag_scan(1);
+            if (off == 0) { diag_scan(1); g_logs_read_at = mono_s(); }
             respond_slice(p, (const uint8_t *)g_logs, g_logs_len, 0, off, k, nn, s);
             return;
         }
@@ -1968,12 +1970,22 @@ static void cloud_ids(void) {                     /* random box id + key, once, 
     if (write_atomic(path, buf, strlen(buf), 0600) != 0) logf_("cloud: cannot write %s", path);
 }
 
+static void cloud_scan_stacks(void);
+
 static void cloud_init(void) {
     g_cl.fd = -1;
     if (!g_cl.host[0]) { g_cl.st = CL_OFF; return; }
     g_cl.st = CL_IDLE;
     cloud_ids();
     if (g_cl.st == CL_OFF) return;
+    cloud_scan_stacks();
+    logf_("cloud: %s:%u, box %.8s..., %d network stack(s)", g_cl.host, g_cl.port, g_cl.box, g_cl.nstacks);
+}
+
+/* The network stacks: the default one plus every /<name>/dev/socket. NetLink starts its own (/nbte) after a boot or
+ * when the path changes (ESP32 -> iPhone), often after Deck: cloud_fail scans again after each full round of fails,
+ * else Deck never reached the site over that stack (2026-12-18). */
+static void cloud_scan_stacks(void) {
     g_cl.nstacks = 0;
     g_cl.stacks[g_cl.nstacks++][0] = 0;
 #ifdef QNX_TARGET
@@ -1991,7 +2003,6 @@ static void cloud_init(void) {
         closedir(d);
     }
 #endif
-    logf_("cloud: %s:%u, box %.8s..., %d network stack(s)", g_cl.host, g_cl.port, g_cl.box, g_cl.nstacks);
 }
 
 static void use_stack(int i) {
@@ -2087,6 +2098,15 @@ static void cloud_fail(const char *why) {
     long wait = 2000;
     if (g_cl.fails > g_cl.nstacks) {
         wait = 30000;
+    }
+    if (g_cl.stack == 0) {                           /* a full round: a stack NetLink started since then counts */
+        int before = g_cl.nstacks;
+        cloud_scan_stacks();
+        if (g_cl.nstacks != before) {
+            logf_("cloud: %d network stack(s) now", g_cl.nstacks);
+            g_cl.fails = 1;
+            wait = 2000;
+        }
     }
     g_cl.next_ms = now_ms() + wait;
     if (was_online || g_cl.fails == 1 || g_cl.fails == g_cl.nstacks + 1)
@@ -2259,7 +2279,7 @@ static void aa_spawn(void) {
 
 /* the value of key= in an app's nbtapp.ini, "" when missing */
 static void app_ini(const char *app, const char *key, char *out, int cap) {
-    char p[256], text[1024];
+    char p[256], text[2048];
     size_t kl = strlen(key);
     out[0] = 0;
     snprintf(p, sizeof p, "%s/%s/nbtapp.ini", g_plugins, app);
@@ -2282,22 +2302,28 @@ static void aa_local_scan(void) {
     size_t n = 0;
     DIR *d = opendir(g_plugins);
     void *ent;
-    while (d && (ent = readdir(d)) && n + 180 < sizeof lines) {
+    int ru = !strcmp(aa_lang(), "ru");
+    while (d && (ent = readdir(d)) && n + 600 < sizeof lines) {
         const char *name = qm_dirent_name(ent);
         char p[256], ver[40] = "", title[48];
         if (name[0] == '.' || !valid_app_name(name)) continue;
-        /* the manager itself (opening it from its own list loops) and the App Installer (the list's first tile) */
-        if (aa_ctl_hidden_in_apps(name)) continue;
+        /* Apps and Deck are scanned too, so the store shows them installed; aa_ctl keeps them out of Apps' rows */
         snprintf(p, sizeof p, "%s/%s/nbtapp.ini", g_plugins, name);
         if (access(p, F_OK) != 0) continue;
         snprintf(p, sizeof p, "%s/%s/version.txt", g_plugins, name);
         if (read_small(p, ver, sizeof ver) > 0) { char *nl = strchr(ver, '\n'); if (nl) *nl = 0; trim(ver); }
         app_ini(name, "title", title, sizeof title);
-        char reason[41];
+        char reason[41], headless[8];
         int count;
         nbte_attention_read(name, &count, reason, sizeof reason);
-        n += (size_t)snprintf(lines + n, sizeof lines - n, "app\t%s\t%s\t-\t%s\t%d\t%s\n",
-                              name, title[0] ? title : name, ver[0] ? ver : "dev", count, reason);
+        app_ini(name, "headless", headless, sizeof headless);
+        char summary[400] = "";                          /* the app's own words in Russian; else the catalog's */
+        if (ru) app_ini(name, "summary_ru", summary, sizeof summary);
+        for (char *s = summary; *s; s++) if (*s == '\t') *s = ' ';
+        n += (size_t)snprintf(lines + n, sizeof lines - n, "app\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+                              name, title[0] ? title : name, summary[0] ? summary : "-", ver[0] ? ver : "dev",
+                              count, reason,
+                              strcmp(headless, "yes") ? "-" : "headless");
     }
     if (d) closedir(d);
     lines[n] = 0;
@@ -2317,14 +2343,17 @@ static void aa_local_scan(void) {
 static void aa_remove(const char *app) {
     char msg[120];
     if (!valid_app_name(app) || !strcmp(app, "Deck") || !strcmp(app, "Apps")) return;
-    if (request_busy()) { snprintf(g_aa.error, sizeof g_aa.error, "Busy with another request, try again"); return; }
+    if (request_busy()) {
+        snprintf(g_aa.error, sizeof g_aa.error, "%s", aa_tr("Busy with another request, try again"));
+        return;
+    }
     int r = remove_app(app, msg, sizeof msg);
     logf_("apps: remove %s: %s", app, msg);
     set_result("%s", msg);
     g_aa.error[0] = 0;
     g_aa.status[0] = 0;
     if (r == 0) {
-        snprintf(g_aa.status, sizeof g_aa.status, "Removed %s. Restart iDrive (the last item) to finish", app);
+        snprintf(g_aa.status, sizeof g_aa.status, aa_tr("Removed %s. Restart iDrive (the last item) to finish"), app);
         if (!g_aa.restart) g_aa.restart = 1;
         g_aa.progress = 100;
     } else snprintf(g_aa.error, sizeof g_aa.error, "%s", msg);
@@ -2337,13 +2366,15 @@ static void aa_job_step(long now) {
     if (!g_aa_job[0]) return;
     if (g_xfer.active && g_xfer.size && !strcmp(g_xfer.name, g_aa_job)) {
         g_aa.progress = (int)((uint64_t)g_xfer.high * 90u / g_xfer.size);
-        snprintf(g_aa.status, sizeof g_aa.status, "Downloading %s", g_aa_job);
-    } else if (g_xfer.active && g_aa_community[0]) snprintf(g_aa.status, sizeof g_aa.status, "Downloading %s", g_xfer.name);
-    else if (g_xfer.active) snprintf(g_aa.status, sizeof g_aa.status, "Getting %s first (needed)", g_xfer.name);
+        snprintf(g_aa.status, sizeof g_aa.status, aa_tr("Downloading %s"), g_aa_job);
+    } else if (g_xfer.active && g_aa_community[0])
+        snprintf(g_aa.status, sizeof g_aa.status, aa_tr("Downloading %s"), g_xfer.name);
+    else if (g_xfer.active) snprintf(g_aa.status, sizeof g_aa.status, aa_tr("Getting %s first (needed)"), g_xfer.name);
     if (g_aa_req && g_req.id == g_aa_req && g_req.state != ST_PENDING) {
         if (g_req.state == ST_DONE) {
             g_aa.progress = 100;
-            snprintf(g_aa.status, sizeof g_aa.status, "Installed %s. Restart iDrive (the last item) when you are done",
+            snprintf(g_aa.status, sizeof g_aa.status,
+                     aa_tr("Installed %s. Restart iDrive (the last item) when you are done"),
                      g_aa_community[0] ? g_req.app : g_aa_job);
             snprintf(g_aa.want, sizeof g_aa.want, "catalog");    /* the installed version changed */
             if (!g_aa.restart) g_aa.restart = 1;                  /* one restart for every install of this visit */
@@ -2357,7 +2388,7 @@ static void aa_job_step(long now) {
         if (g_aa.mode == AA_MODE_APPS || g_aa.from_apps) aa_local_scan();
     } else if (!g_aa_req && now - g_aa_job_seen >= 180) {
         g_aa.progress = -1;
-        snprintf(g_aa.error, sizeof g_aa.error, "No answer from your account (is the car online?)");
+        snprintf(g_aa.error, sizeof g_aa.error, "%s", aa_tr("No answer from your account (is the car online?)"));
         g_aa_job[0] = 0;
         g_aa_community[0] = 0;
     }
@@ -2379,6 +2410,28 @@ static void aa_ring_step(long now) {
     }
 }
 
+/* a headless app's card says what it does now (owner 2026-12-18: Diag opened showed nothing). Diag: its logs and
+ * when nbte.online last took them; the list is made again at most every 10 s while the card is open. */
+static void aa_note_step(long now) {
+    static long scanned;
+    char id[33] = "", when[96];
+    g_aa.note[0] = 0;
+    if (!g_aa.open || g_aa.card != AA_CARD_APP || !aa_ctl_headless(&g_aa)) return;
+    aa_ctl_field(&g_aa, g_aa.sel - 1, 1, id, sizeof id);
+    if (strcmp(id, "Diag") || !diag_installed()) return;
+    if (!scanned || now - scanned >= 10) { diag_scan(0); scanned = now; }
+    int files = 0;
+    long bytes = 0;
+    for (const char *l = g_logs, *nl; *l && (nl = strchr(l, '\n')); l = nl + 1) { files++; bytes += strtol(l, 0, 10); }
+    long ago = now - g_logs_read_at;
+    if (!g_logs_read_at) snprintf(when, sizeof when, "%s", aa_tr("has not read them since the unit started"));
+    else if (ago < 120) snprintf(when, sizeof when, aa_tr("read them %ld s ago"), ago);
+    else snprintf(when, sizeof when, aa_tr("read them %ld min ago"), ago / 60);
+    snprintf(g_aa.note, sizeof g_aa.note, aa_tr("Logs now: %d files, %ld KB. nbte.online %s. %s"), files,
+             (bytes + 1023) / 1024, when,
+             aa_tr(cloud_online() ? "Online." : "Offline: they go when the car is online."));
+}
+
 /* every loop turn: the ring file, the job, the renderer process, the model file when it changed */
 static void aa_tick(void) {
     static char last[16384], model[16384];
@@ -2386,12 +2439,14 @@ static void aa_tick(void) {
     long now = mono_s();
     /* Keep a card's selected row stable while the user confirms an action. */
     if (now >= next_scan && !(g_aa.open && g_aa.card)) {
+        aa_lang_load();
         aa_local_scan();
         next_scan = now + 5;
     }
     aa_ring_step(now);
     if (g_aa_pid > 0) aa_tap_orphan();
     aa_job_step(now);
+    aa_note_step(now);
     aa_nav_step(now);
 #ifdef QNX_TARGET
     if (g_aa_pid > 0 && waitpid(g_aa_pid, 0, QM_WNOHANG) == g_aa_pid) g_aa_pid = 0;
@@ -2529,11 +2584,12 @@ static void aa_command(const char *cmd) {
         if (tap[0]) { logf_("add apps: press from a touch: %s", tap); cmd = tap; }
         else if (now_ms() - g_aa_orphan_ms < 1500) return;   /* the HMI's late press for a touch already done */
     }
-    if (opening) aa_local_scan();                   /* both: the store shows what is installed from the unit too */
+    if (opening) { aa_lang_load(); aa_local_scan(); }   /* both: the store shows what is installed from the unit too */
     if (opening) {
         g_aa_ring = -1;
         if (!g_aa_job[0]) { g_aa.error[0] = 0; g_aa.status[0] = 0; g_aa.progress = -1; }
-        if (g_cl.st == CL_OFF) snprintf(g_aa.error, sizeof g_aa.error, "This car is not online: no cloud_host in deck.conf");
+        if (g_cl.st == CL_OFF)
+            snprintf(g_aa.error, sizeof g_aa.error, "%s", aa_tr("This car is not online: no cloud_host in deck.conf"));
         if (g_cl.st == CL_IDLE && !cloud_online()) {   /* the owner is looking at the screen: try the cloud now */
             g_cl.next_ms = now_ms();
             g_cl.fails = 0;

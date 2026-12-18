@@ -44,7 +44,14 @@ static void on_reply(const unsigned char *data, int n, int *online) {
     text[n] = 0;
     if (!nl_esp_reply_check(text)) { nl_log("slip: damaged reply"); return; }
     const char *file = nl_esp_reply_file(text);
-    if (!strcmp(file, "esp-status")) *online = strstr(text, " wifi=up") != 0;
+    if (!strcmp(file, "esp-status")) {
+        static unsigned long heard;              /* the daemon sees a live ESP32 by this count moving */
+        char count[24];
+        *online = strstr(text, " wifi=up") != 0;
+        snprintf(count, sizeof count, "%lu\n", ++heard);
+        nl_state_path(path, sizeof path, "esp-heard");
+        nl_write_private(path, count);
+    }
     else nl_log("slip: received %s", file);
     nl_state_path(path, sizeof path, file);
     nl_write_private(path, text);

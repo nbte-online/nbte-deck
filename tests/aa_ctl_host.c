@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "aa_ctl.h"
+#include "aa_lang.h"
 #include "aa_ui.h"
 #include "aa_version.h"
 
@@ -150,8 +151,8 @@ static void test_apps_mode(AaCtl *a) {
                     "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
     aa_ctl_command(a, "open apps", 0);
     CHECK(!has(a, "app\tApps\t") && !has(a, "app\tDeck\t"));   /* Apps itself and App Installer: no rows */
-    CHECK(a->mode == AA_MODE_APPS && aa_ctl_count(a) == 3 && has(a, "mode\tapps\n") && !has(a, "tabs\t"));
-    CHECK(has(a, "app\tRCDash\tDash\tdash\t-\t2.0.0\t\t\n"));     /* an official app not installed: after, to get */
+    CHECK(a->mode == AA_MODE_APPS && aa_ctl_count(a) == 2 && has(a, "mode\tapps\n") && !has(a, "tabs\t"));
+    CHECK(!has(a, "app\tRCDash\t"));                   /* an official app not installed: only in the store */
     CHECK(!has(a, "app\tnf-aa\t"));                       /* community apps stay in the store */
     CHECK(has(a, "app\tHeroSwap\tHeroSwap\tswap\t1.0.0\t1.1.0\t\t\n"));   /* summary, latest from the catalog */
     aa_ctl_command(a, "ring -3", 0);
@@ -171,20 +172,9 @@ static void test_apps_mode(AaCtl *a) {
     aa_ctl_command(a, "open apps:HeroSwap", 0);
     aa_ctl_command(a, "back", 0);                        /* Back: straight to Apps, on HeroSwap's row */
     CHECK(a->mode == AA_MODE_APPS && !a->card && aa_ctl_level(a) == 0 && a->sel == 2);
-    aa_ctl_command(a, "open apps", 0);
-    aa_ctl_command(a, "tap 3", 0);                       /* RCDash, not installed: the store's card, Install */
-    CHECK(a->mode == AA_MODE_STORE && has(a, "buttons\tInstall\tBack\n"));
-    a->button = AA_BUTTON_LAST;                          /* what deck-qnx sets when an install ends */
-    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n"
-                    "app\tRCDash\tDash\t-\t2.0.0\n");
-    CHECK(has(a, "button\t2\n") && has(a, "buttons\tOpen\tRemove\tBack\n"));   /* Back, not Remove */
-    aa_ctl_command(a, "ring -1", 0);
-    CHECK(a->button == 1);
-    aa_ctl_command(a, "back", 0);
-    CHECK(a->mode == AA_MODE_APPS);
-    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
     aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\n");
-    CHECK(aa_ctl_count(a) == 3 && has(a, "app\tHeroSwap\tHero\tswap\t-\t1.1.0\t\t\n"));   /* removed: to get */
+    CHECK(aa_ctl_count(a) == 1 && !has(a, "app\tHeroSwap\t"));   /* removed: its row goes */
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tHeroSwap\tHeroSwap\t-\t1.0.0\n");
     aa_ctl_command(a, "open apps @2", 0);                /* Back from an app: the HMI list is still on row 2 */
     CHECK(a->mode == AA_MODE_APPS && a->sel == 2);
     aa_ctl_command(a, "open apps @99", 0);
@@ -199,6 +189,44 @@ static void test_apps_mode(AaCtl *a) {
     aa_ctl_command(a, "back", 0);                        /* Back from the store: the apps again */
     CHECK(a->mode == AA_MODE_APPS && aa_ctl_level(a) == 0);
     aa_ctl_command(a, "close", 0);
+}
+
+/* a headless app (Diag): its tile shows its card here with deck-qnx's note, no Open; Back to its row */
+static void test_headless_card(AaCtl *a) {
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\t0\t\t-\n"
+                    "app\tDiag\tDiag\t-\t0.2.2\t0\t\theadless\n");
+    aa_ctl_command(a, "open apps", 0);
+    CHECK(aa_ctl_count(a) == 2);
+    aa_ctl_command(a, "tap 2", 0);
+    CHECK(a->action == AA_ACT_NONE && a->card == AA_CARD_APP && a->mode == AA_MODE_APPS && aa_ctl_headless(a));
+    CHECK(has(a, "buttons\tRemove\tBack\n") && !has(a, "\tOpen\t"));
+    snprintf(a->note, sizeof a->note, "Logs now: 3 files");
+    CHECK(has(a, "note\tLogs now: 3 files\n"));
+    aa_ctl_command(a, "back", 0);
+    CHECK(!a->card && a->sel == 2 && !has(a, "note\t"));
+    a->note[0] = 0;
+    aa_ctl_command(a, "tap 1", 0);                       /* an app with a screen still opens at once */
+    CHECK(a->action == AA_ACT_OPEN && !strcmp(a->target, "Weather"));
+    a->action = AA_ACT_NONE;
+    aa_ctl_command(a, "close", 0);
+}
+
+/* the head unit in Russian (owner 2026-12-18: always English): words, formats, the app's own summary_ru */
+static void test_language(AaCtl *a) {
+    char out[200];
+    CHECK(!strcmp(aa_tr("Back"), "Back"));               /* English until the HMI says otherwise */
+    aa_lang_set("ru");
+    CHECK(!strcmp(aa_lang(), "ru") && !strcmp(aa_tr("Back"), "Назад") && !strcmp(aa_tr("Restart iDrive now"),
+                                                                                  "Перезапустить iDrive"));
+    CHECK(!strcmp(aa_tr("Weather"), "Weather"));         /* no translation: the text itself */
+    snprintf(out, sizeof out, aa_tr("Downloading %s"), "Diag");
+    CHECK(!strcmp(out, "Загрузка Diag"));
+    aa_ctl_local(a, "app\tDiag\tDiag\tЛоггер для админов\t0.2.2\t0\t\theadless\n");
+    aa_ctl_command(a, "open apps", 0);
+    aa_ctl_field(a, 0, 3, out, sizeof out);
+    CHECK(!strcmp(out, "Логгер для админов"));
+    aa_ctl_command(a, "close", 0);
+    aa_lang_set("en");
 }
 
 /* the own main menu (T57): the stock sections, Apps, the installed apps; a section press opens its HMI state */
@@ -282,7 +310,9 @@ int main(void) {
     test_tabs_and_taps(&a);
     test_attention(&a);
     test_apps_mode(&a);
+    test_headless_card(&a);
     test_home_mode(&a);
+    test_language(&a);
     if (failures) return 1;
     printf("aa_ctl ok\n");
     return 0;

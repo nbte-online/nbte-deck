@@ -20,6 +20,7 @@
  */
 #include "qnxmini.h"
 #include "aa_ui.h"
+#include "aa_lang.h"
 #include "nbte_screen.h"
 #include "nbte_overlay.h"
 #include "nbte_touch.h"
@@ -196,12 +197,14 @@ int main(int argc, char **argv) {
     printf("addapps: touch %s\n", nbte_touch_open(&touch) == 0 ? "on" : "off (no BPF)");
     printf("addapps: window %dx%d, owner %d\n", pos[0], pos[1], owner);
     long changed = (long)time(0);
-    for (int first = 1; !g_stop && !(owner > 0 && kill(owner, 0) != 0); usleep(20000)) {
+    aa_lang_load();
+    for (int first = 1, turn = 0; !g_stop && !(owner > 0 && kill(owner, 0) != 0); usleep(20000)) {
         if (poll_touch(&touch, &screen, &overlay, ready, &model, last, pos)) changed = (long)time(0);
         if (read_file(MODEL_PATH, text, MODEL_MAX) < 0) text[0] = 0;
         int idle = (long)time(0) - changed > IDLE_GIVE_BACK_S && (model.progress < 0 || model.progress >= 100);
         if (idle && screen.visible) set_shown(&screen, &overlay, ready, 0);
-        if (!first && !strcmp(text, last)) continue;
+        int lang = ++turn % 50 == 0 && aa_lang_load();   /* the HMI language, once a second */
+        if (!first && !lang && !strcmp(text, last)) continue;
         memcpy(last, text, sizeof text);
         changed = (long)time(0);
         if (has_line(text, "quit")) break;

@@ -2,6 +2,7 @@
 #include "aa_ui.h"
 #include "aa_icons.h"
 #include "aa_version.h"
+#include "aa_lang.h"
 
 #ifdef QNX_TARGET
 #include "qnxmini.h"
@@ -68,6 +69,7 @@ void aa_parse(AaModel *m, const char *text) {
         } else if (!strcmp(key, "account")) p = field(p, m->account, sizeof m->account);
         else if (!strcmp(key, "link")) p = field(p, m->link, sizeof m->link);
         else if (!strcmp(key, "status")) p = field(p, m->status, sizeof m->status);
+        else if (!strcmp(key, "note")) p = field(p, m->note, sizeof m->note);
         else if (!strcmp(key, "error")) p = field(p, m->error, sizeof m->error);
         else if (!strcmp(key, "code")) {
             p = field(p, m->code, sizeof m->code);
@@ -133,17 +135,20 @@ static void focus_bar(NbteCanvas *c, int x, int y, int h) {
 }
 
 static void text(NbteCanvas *c, NbteFont *f, int x, int y, const char *s, int size, NbteColor col) {
+    s = aa_tr(s);
     if (f) nbte_ttf_text(c, f, x, y, s, U(c, size), col);
     else nbte_text(c, x, y - U(c, size) * 3 / 4, s, U(c, size) / 8 > 0 ? U(c, size) / 8 : 1, col);
 }
 
 static int text_w(const NbteCanvas *c, NbteFont *f, const char *s, int size) {
+    s = aa_tr(s);
     return f ? nbte_ttf_width(f, s, U(c, size)) : nbte_text_width(s, U(c, size) / 8 > 0 ? U(c, size) / 8 : 1);
 }
 
 /* text cut with "..." to fit width */
 static void text_fit(NbteCanvas *c, NbteFont *f, int x, int y, const char *s, int size, NbteColor col, int width) {
-    char buf[200];
+    char buf[400];
+    s = aa_tr(s);
     int n = (int)strlen(s);
     if (n > (int)sizeof buf - 4) n = (int)sizeof buf - 4;
     memcpy(buf, s, (size_t)n);
@@ -220,7 +225,13 @@ static void header(NbteCanvas *c, NbteFont *f, const AaModel *m, const char *tit
     int h = U(c, 70);
     vgrad(c, 0, 0, c->w, h, NBTE_RGB(23, 24, 26), NBTE_RGB(11, 12, 13));
     nbte_fill_rect(c, 0, h, c->w, 1, NBTE_RGB(0, 0, 0));
-    text(c, f, U(c, 36), U(c, 46), title, 30, NBTE_RGB(255, 255, 255));
+    int size = 30;                                   /* a long translation shrinks before the tabs, never under them */
+    if (!m->card && m->ntabs) {
+        int tx, ty, tw, th;
+        tab_rect(c, 0, &tx, &ty, &tw, &th);
+        while (size > 18 && U(c, 36) + text_w(c, f, title, size) > tx - U(c, 16)) size--;
+    }
+    text(c, f, U(c, 36), U(c, 46), title, size, NBTE_RGB(255, 255, 255));
     if (!m->card) tabs(c, f, m);
     const char *who = m->account[0] ? m->account : !m->link[0] ? "not paired"
                       : !strcmp(m->link, "offline") ? "offline" : "connecting...";
@@ -242,7 +253,7 @@ int aa_badge_count(const AaApp *a) {
 static void apps_label(const AaApp *a, char *out, int cap, NbteColor *col) {
     int count = aa_badge_count(a);
     if (count) {
-        snprintf(out, cap, count == 1 ? "1 action waiting" : "%d actions waiting", count);
+        snprintf(out, cap, aa_tr(count == 1 ? "1 action waiting" : "%d actions waiting"), count);
         *col = C_WARN;
         return;
     }
@@ -255,7 +266,7 @@ static void apps_label(const AaApp *a, char *out, int cap, NbteColor *col) {
 
 static void state_label(const AaApp *a, char *out, int cap, NbteColor *col) {
     int st = aa_state(a);
-    const char *word = st == AA_UPDATE ? "Update to " : st == AA_INSTALLED ? "Installed " : "Get ";
+    const char *word = aa_tr(st == AA_UPDATE ? "Update to " : st == AA_INSTALLED ? "Installed " : "Get ");
     const char *ver = st == AA_INSTALLED ? a->installed : a->latest;
     int n = 0;
     for (const char *s = word; *s && n < cap - 1; s++) out[n++] = *s;
@@ -546,14 +557,20 @@ static void job_box(NbteCanvas *c, NbteFont *f, const AaModel *m, int x, int y, 
 
 /* summary wrapped on spaces into at most `lines` lines */
 static void paragraph(NbteCanvas *c, NbteFont *f, int x, int y, int width, const char *s, int size, int lines) {
-    char line[200];
+    char line[400];
+    s = aa_tr(s);
     for (int l = 0; l < lines && *s; l++) {
         int n = 0, cut = 0;
         const char *p = s;
-        while (*p && n < (int)sizeof line - 1) {
-            line[n++] = *p++;
+        while (*p) {
+            int k = 1;                                   /* one whole UTF-8 character */
+            while (k < 4 && ((uint8_t)p[k] & 0xC0) == 0x80) k++;
+            if (n + k >= (int)sizeof line) break;
+            memcpy(line + n, p, (size_t)k);
+            n += k;
+            p += k;
             line[n] = 0;
-            if (text_w(c, f, line, size) > width) { n--; p--; break; }
+            if (text_w(c, f, line, size) > width) { n -= k; p -= k; break; }
             if (*p == ' ' || !*p) cut = n;
         }
         if (*p && cut) { n = cut; p = s + cut; }
@@ -596,6 +613,7 @@ static void card_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     if (rw) text(c, f, tx + rw, y + U(c, 76), "on nbte.online", 18, C_MUTED);
     paragraph(c, f, x, y + U(c, 112), c->w * 2 / 5, a->summary, 22, 3);
     if (a->reason[0]) text_fit(c, f, x, y + U(c, 214), a->reason, 22, C_WARN, c->w * 2 / 5);
+    else if (m->note[0]) paragraph(c, f, x, y + U(c, 214), c->w * 2 / 5, m->note, 20, 3);
     card_buttons(c, f, m, a);
     if (m->status[0] || m->error[0]) job_box(c, f, m, c->w * 9 / 20, y - U(c, 30), c->w * 11 / 20 - U(c, 36));
 }
@@ -608,15 +626,16 @@ static void connect_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     if (ic) { icon_box(c, x, U(c, 100), s, rgb24(ic->c0), rgb24(ic->c1)); glyph(c, x, U(c, 100), s, ic->glyph); }
     text(c, f, tx, y, "Link this car to your account", 34, NBTE_RGB(255, 255, 255));
     text(c, f, tx, y + U(c, 40), "On your phone: nbte.online > My cars > Add a car, then type this code", 22, C_MUTED);
-    char left[32];
+    char left[64];
     if (m->code[0]) {
         text(c, f, tx, y + U(c, 130), m->code, 64, C_LINK);
-        int n = m->code_s < 0 ? 0 : m->code_s > 999 ? 999 : m->code_s, k = 9;   /* "Good for N s", no stdio */
-        memcpy(left, "Good for ", 9);
+        int n = m->code_s < 0 ? 0 : m->code_s > 999 ? 999 : m->code_s, k = 0;   /* "Good for N s", no stdio */
+        for (const char *g = aa_tr("Good for "); *g && k < 40; g++) left[k++] = *g;
         if (n >= 100) left[k++] = (char)('0' + n / 100);
         if (n >= 10) left[k++] = (char)('0' + n / 10 % 10);
         left[k++] = (char)('0' + n % 10);
-        memcpy(left + k, " s", 3);
+        const char *unit = aa_tr(" s");
+        memcpy(left + k, unit, strlen(unit) + 1);
         text(c, f, tx, y + U(c, 175), left, 20, C_MUTED);
     } else text(c, f, tx, y + U(c, 120), m->error[0] ? m->error : "Getting a code from nbte.online...", 24,
                 m->error[0] ? C_ERR : C_MUTED);
