@@ -22,10 +22,14 @@ TEXTS = {
     5: ("Add apps", "Добавить приложения"),
     6: ("Pair new device", "Подключить устройство"),
     7: ("Status", "Состояние"),
-    8: ("Widget tile", "Плитка виджетов"),
+    8: ("Widgets card", "Карточка виджетов"),
     9: ("Contents of main menu", "Содержимое главного меню"),
     10: ("How to", "Как пользоваться"),
     11: ("Forget all devices", "Забыть все устройства"),
+    # popup 760 (T34)
+    12: ("A request waits for Approve", "Запрос ждёт подтверждения"),
+    13: ("Open App Installer", "Открыть App Installer"),
+    14: ("Settings", "Настройки"),
 }
 
 

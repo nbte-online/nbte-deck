@@ -10,7 +10,7 @@
  *          plugin to open that HMI state, action OPEN with target "@20"), then the installed apps as in apps mode.
  *
  * deck-qnx owns this state; a plugin only forwards the controller ("aa open [apps] | close | back | ring N | press")
- * and the renderer (addapps-qnx) only draws the model text aa_ctl_model writes (format in aa_ui.h).
+ * and the renderer (addapps-qnx) only draws the model text aa_ctl_model writes (format in aa_model.h).
  * Touch: the renderer hit-tests a tap against what it drew and deck-qnx turns it into "tap N" (tile N, tabs -2 / -1),
  * "tapb K" (card button K), "tapback" (the header) or nothing at all, in place of the press the HMI list made of it.
  *
@@ -46,7 +46,8 @@ enum { AA_MODE_STORE, AA_MODE_APPS, AA_MODE_HOME };   /* home: the own main menu
 /* action: for deck-qnx to do once, then set back to 0; OPEN / REMOVE name their app in target */
 enum { AA_ACT_NONE, AA_ACT_PAIR, AA_ACT_SETTINGS, AA_ACT_OPEN, AA_ACT_REMOVE };
 /* card buttons */
-enum { AA_BTN_INSTALL, AA_BTN_OPEN, AA_BTN_UPDATE, AA_BTN_REMOVE, AA_BTN_BACK };
+/* AA_BTN_UPDATED: the Update slot after its update, until the card closes; a press on it does nothing */
+enum { AA_BTN_INSTALL, AA_BTN_OPEN, AA_BTN_UPDATE, AA_BTN_REMOVE, AA_BTN_BACK, AA_BTN_UPDATED };
 /* button: the last one (Back) whatever the buttons are by then (an install ends before the app shows installed) */
 #define AA_BUTTON_LAST 99
 
@@ -54,6 +55,7 @@ typedef struct {
     int open, card, sel, button, progress;   /* sel 0 = the first tile, apps from 1, tabs -2 / -1 (store);
                                               * button: index into aa_ctl_buttons; progress -1 = none */
     int mode, from_apps, tab, confirm;       /* confirm: Remove was pressed once on this card */
+    int updated_sel;                         /* the app (sel) whose card had Update pressed: its slot stays */
     int apps_sel;                            /* the Apps row a store card opened from: Back returns to it */
     int action;
     char target[33];                         /* the app of action OPEN / REMOVE */

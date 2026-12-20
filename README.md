@@ -1,15 +1,90 @@
-# nbte-deck
+# App Installer (Deck)
 
-Deck: Installs our apps over car Wi-Fi, ESP32 or (with internet) the website.
+![Add apps in iDrive: the "Show:" filter row and the app list](screenshot.png)
+![An app card: every action has its own icon](card.png)
 
-Українською: [README.uk.md](README.uk.md)
+Ukrainian: [README.uk.md](README.uk.md)
 
-![The app in the emulator](screenshot.png)
+Open App Installer in ConnectedDrive to browse apps, install one or update it.
+You can also send a request from the website and approve it on the car screen.
+The package is called Deck. The separate Apps row opens the installed apps.
 
-Part of [nbte.online](https://nbte.online), apps and an app installer for BMW head units NBT Evo (ID5/ID6). Opening SSH on the unit is the owner's job: nothing here bypasses BMW signatures or makes or patches FSC codes, and every write to the unit keeps a backup first.
+## Status (2026-12-20)
 
-Built with [nbte-sdk](https://github.com/nbte-online/nbte-sdk); developer tools: [nbte-devtools](https://github.com/nbte-online/nbte-devtools); test without a car: [nbte-emulator](https://github.com/nbte-online/nbte-emulator).
+- Car (2026-12-18, F30, 1.6.19). The owner reported crashes with custom home cards
+  and English buttons with the HMI set to Russian. Version 1.6.22 turned those cards off by default.
+- In the emulator on 2026-12-18, Add apps opened and two Back presses returned to the menu.
+- Emulator (2026-12-20, 1.6.35). The experimental home screen held nine cards.
+- Emulator (2026-12-20, 1.6.36). A Remove request sent from a computer with the screen closed
+  opened the pop-up; Open App Installer led to Approve and Deny, Back closed it. Not yet on a car.
+- No car check recorded for the native lists or the 1.6.35 home screen changes.
 
-## Licence
+## How it works
 
-PolyForm Noncommercial 1.0.0 (see LICENSE.md): free for personal, hobby, research and other noncommercial use. Commercial use needs a separate licence: dev@nbte.online. The SDK copy in `vendor/nbte` is MIT ([nbte-sdk](https://github.com/nbte-online/nbte-sdk)).
+Settings opens a native iDrive list with icons, the paired device count, the home card chosen for app
+widgets (a native radio list) and connection status. You can edit the main menu, open How to or forget all devices by pressing twice
+within five seconds. Pair new device is also on the main screen.
+
+- Add apps starts with one filter row, "Show: nbte.online apps" or "Show: Community apps": a press shows the other
+  source (1.6.39; before, Official and Community tabs). Its icon is two arrows, and every action row (Install,
+  Update, Open, Remove, Back, Restart iDrive) has an icon in the style of the app tiles. Open an app's card to see
+  its actions.
+  Installed apps have Update and Remove actions. Confirm removal with a second press.
+- For local pairing compare the six digits on the device and in iDrive.
+  Press Approve if they match. Deny rejects the request.
+- For a queue, check the selected items before pressing Approve.
+  Each selected request from that client can run once without a second prompt.
+- With internet access, `deck-qnx` polls for install, update and removal requests.
+  Website requests also need approval in iDrive.
+- Since 1.6.36 a request that arrives while App Installer is closed opens a pop-up:
+  "A request waits for Approve", the request itself and Open App Installer. The button
+  opens the screen with Approve and Deny. Back closes the pop-up and the request keeps waiting.
+  Each request shows the pop-up once.
+- Since Deck 1.6.32 and Apps 0.5.4 the HMI draws the lists by default.
+  The daemon supplies the rows. The plugin handles selection and focus.
+
+## Owner settings
+
+`/var/opt/nbtdeck/deck.conf`
+
+- `addapps_view=native` uses the iDrive list. Since 1.6.33 an old `grid` value also selects it.
+- `overlay` draws the older icon grid and `list` draws plain rows over the HMI.
+- `approve_popup=0` switches the pop-up off (it is on by default).
+- `notify_popup=0` switches off the pop-ups of other apps (1.6.38+): an app writes one line with `nbte notify` or `nbte_notify.h`, App Installer shows it with an Open button once.
+- An empty `cloud_host=` switches off online requests. The daemon reads this file at startup.
+
+## Files on the head unit
+
+`/var/opt/hmi/data/ID5/Plugins/Deck/`
+
+- `Deck` loads the screen described in `Deck.xml`.
+- `Deck.manifest` registers the plugin with the HMI.
+- `nbtapp.ini` describes the app and `version.txt` gives the package version (1.6.37).
+- `deck-qnx` handles requests and `addapps-qnx` draws the optional overlay.
+- `deck.defaults.conf` supplies defaults.
+- `Deck_ALL_Images.zip` and `Deck_ALL_Texts.zip` hold icons and button labels.
+
+In RAM, `/dev/shmem/nbtdeck/screen.txt` holds status lines and `hmi_lang` records the HMI language.
+
+## Build
+
+From `apps/deck/` run
+
+```bash
+./build.sh
+```
+
+The script stages the package in `../../packages/Deck/`.
+It also builds `build/deck-host` for local tests. `tests/test_deck.py` covers pairing,
+denied requests, installation, updates, rollback and removal.
+
+## Used libraries and assets
+
+- The nbte SDK in `vendor/nbte` provides the HMI interface ([MIT](vendor/nbte/c/LICENSE)).
+- `vendor/netlink/nl_core.c` is shared with NetLink. Its source lists no separate licence.
+- `res/make_images.py` builds the icon archive from `src/aa_icons.h`.
+- `res/make_texts.py` generates the button texts.
+
+## Contact
+
+Questions, ideas, bug reports: info@nbte.online. Install the apps on your car: [nbte.online](https://nbte.online).

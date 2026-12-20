@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.36",
+  "sha256": "e156302678704e28cc656b3a1cd563ac1c356bb57641e3b5b6ebb64774124620",
+  "bytes": 756890,
+  "files": 10,
+  "released": "2026-12-20",
+  "notes": [
+    "A request from a phone, computer or the site now opens an iDrive pop-up when App Installer is closed: Open App Installer leads to Approve and Deny"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "2f46ad776aa1657ef5cd9e352d90e4b02d713ba1"
+}

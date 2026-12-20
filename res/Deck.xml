@@ -2,26 +2,31 @@
 <!-- Deck: "App Installer" in the ConnectedDrive apps menu (state 50). Ids shared with src/deck_app.cpp. -->
 <pluginApps>
   <pluginApp applicationType="Custom" applicationWeight="213" entryButtonFocusID="32765" insertAfterFocusID="7514" insertStateID="50" text="App Installer">
-    <entryButton id="6" action="600" />
+    <entryButton id="6" action="600" imageModel="2499" />
     <actions>
       <hmiAction id="600" target="650" />
+      <hmiAction id="764" target="650" />
       <raAction id="601" />
       <raAction id="602" />
       <raAction id="603" />
       <raAction id="610" />
-      <raAction id="604" />
-      <hmiAction id="605" target="660" />
-      <hmiAction id="606" target="670" />
       <hmiAction id="607" target="690" />
       <hmiAction id="608" target="710" />
-      <hmiAction id="609" target="580" />
+      <hmiAction id="716" target="720" />
+      <raAction id="723" />
+      <raAction id="724" />
+      <raAction id="750" />
+      <raAction id="743" />
+      <raAction id="744" />
+      <hmiAction id="746" target="740" />
+      <raAction id="728" />
+      <raAction id="729" />
       <raAction id="581" />
       <raAction id="582" />
       <raAction id="583" />
       <raAction id="584" />
       <raAction id="585" />
       <raAction id="586" />
-      <hmiAction id="535" target="500" />
       <raAction id="2420" />
       <raAction id="2421" />
       <raAction id="2422" />
@@ -103,6 +108,7 @@
       <raAction id="629" />
     </actions>
     <models>
+      <imageIdModel id="2499" imageId="59001" /><!-- icon of the "App Installer" row in ConnectedDrive (res/make_images.py) -->
       <raBoolModel id="2440" />
       <raDataModel id="2460" />
       <raBoolModel id="2441" />
@@ -259,6 +265,13 @@
       <textIdModel id="2321" textId="9" />
       <textIdModel id="2322" textId="10" />
       <textIdModel id="2323" textId="11" />
+      <textIdModel id="2324" textId="12" />
+      <textIdModel id="2325" textId="13" />
+      <textIdModel id="2326" textId="14" />
+      <raDataModel id="762" />
+      <raDataModel id="751" />
+      <raDataModel id="752" />
+      <raDataModel id="758" />
       <raDataModel id="612" />
       <raDataModel id="613" />
       <raDataModel id="614" />
@@ -276,6 +289,15 @@
       <raDataModel id="636" />
       <raDataModel id="637" />
       <raListModel id="640" />
+      <raListModel id="722" />
+      <raListModel id="742" />
+      <raListModel id="727" />
+      <raBoolModel id="561" />
+      <raBoolModel id="562" />
+      <raBoolModel id="563" />
+      <raBoolModel id="564" />
+      <raBoolModel id="565" />
+      <raBoolModel id="566" />
       <raDataModel id="591" />
       <raDataModel id="592" />
       <raDataModel id="593" />
@@ -286,6 +308,9 @@
     <events>
       <!-- shows the main screen: fired when the Apps list opens this app (sdk nbte_apps.hpp) -->
       <focusEvent id="60" target="650" />
+      <!-- T34: "a request waits for Approve" over any screen (src/deck_app.cpp watchRun); priority 1..12 = plain popup -->
+      <popupEvent id="766" target="760" priority="1" />
+      <popupEvent id="753" target="754" priority="1" />
       <!-- Add apps (src/deck_app.cpp aaNavPoll): a card opens state 712 over 710, so the HMI Back key leaves it -->
       <focusEvent id="61" target="712" />
       <focusEvent id="62" target="710" />
@@ -293,6 +318,14 @@
       <focusEvent id="63" target="500" />
       <!-- ConnectedDrive card: every declared variant, opened by its group's "Other cards" row (more than fit) -->
       <focusEvent id="64" target="520" />
+      <!-- work on the HMI thread: no state has this id, deck_app.cpp onFocusPerform takes the event (cards after start) -->
+      <focusEvent id="65" target="64101" />
+      <!-- Add apps in iDrive's own lists (deck.conf addapps_view=native): the plugin follows the daemon's aa_nav -->
+      <focusEvent id="730" target="720" />
+      <focusEvent id="731" target="725" />
+      <focusEvent id="747" target="580" />
+      <focusEvent id="748" target="670" />
+      <focusEvent id="749" target="660" />
     </events>
     <hmiStates>
       <hmiState id="650" text="App Installer">
@@ -305,15 +338,36 @@
           <button id="682" action="603" model="2315" text="Deny" />
           <button id="679" action="610" model="2316" text="Cancel" />
           <button id="688" action="608" model="2317" text="Add apps" />
+          <button id="715" action="716" model="2317" text="Add apps" />
           <button id="683" action="601" model="2318" text="Pair new device" />
-          <button id="686" action="606" model="2319" text="Status" />
-          <button id="689" action="609" model="2320" text="Widget tile" />
-          <button id="536" action="535" model="2321" text="Contents of main menu" />
-          <button id="685" action="605" model="2322" text="How to" />
-          <button id="684" action="604" model="2323" text="Forget all devices" />
+          <button id="745" action="746" model="2326" text="Settings" />
           <label id="678" model="618" text="App Installer"><properties><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
+      <hmiState id="740" parentId="650" text="Settings">
+        <components>
+          <list id="741" model="742" action="743" selectAction="744">
+            <properties><property id="6" value="64,700"/></properties>
+          </list>
+        </components>
+      </hmiState>
+      <!-- T34: opened by popupEvent 766 when a request waits and App Installer is not on the screen; Open goes to 650,
+           the Back key closes it -->
+      <popupHmiState id="760" text="App Installer">
+        <components>
+          <label id="761" model="2324" text="A request waits for Approve" />
+          <label id="767" model="762" text=" "><properties><property id="2" value="false"/></properties></label>
+          <button id="763" action="764" model="2325" text="Open App Installer" />
+        </components>
+      </popupHmiState>
+      <!-- T34.4: a notification of any app (sdk nbte_notify.h), opened by popupEvent 753; the Back key closes it -->
+      <popupHmiState id="754" text="Notification">
+        <components>
+          <label id="755" model="751" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="756" model="752" text=" " />
+          <button id="757" action="750" model="758" text="Open" />
+        </components>
+      </popupHmiState>
       <hmiState id="670" parentId="650" text="Status">
         <components>
           <label id="671" model="611" text="Starting..."><properties><property id="2" value="false"/></properties></label>
@@ -348,6 +402,19 @@
       <hmiState id="712" parentId="710" text="Add apps">
         <components>
           <list id="713" model="640" action="641" selectAction="642" />
+        </components>
+      </hmiState>
+      <!-- Add apps, native (Deck >= 1.6.21, addapps_view=native): no renderer; list 721 holds the screen's rows (tabs,
+           the first tile, the apps, restart), filled by the plugin from the daemon's model; a press sends "aa tap N" -->
+      <hmiState id="720" parentId="650" text="Add apps">
+        <components>
+          <list id="721" model="722" action="723" selectAction="724"><properties><property id="6" value="64,700"/></properties></list>
+        </components>
+      </hmiState>
+      <!-- the card: name, state, job, the buttons ("aa tapb K"), the summary; Back returns to 720 -->
+      <hmiState id="725" parentId="720" text="Add apps">
+        <components>
+          <list id="726" model="727" action="728" selectAction="729"><properties><property id="6" value="64,700"/></properties></list>
         </components>
       </hmiState>
       <!-- Contents of main menu (T57): group g = a card (label 2000+32g), radio r = its variant or Hide
@@ -418,17 +485,17 @@
           <radiobutton id="2294" action="2300" model="2306" textModel="2312" text=" " />
         </components>
       </hmiState>
-      <!-- the home tile that shows plugin widgets (sdk nbte_tilestate.hpp): one row per tile, "(*)" marks the chosen
-           one; a press saves it and moves the widgets at once -->
-      <hmiState id="580" parentId="650" text="Widget tile">
+      <!-- the home card that shows app widgets (sdk nbte_tilestate.hpp): a native radiobutton per card (raBoolModel
+           561..566 = chosen, text 591..596); a press saves it and moves the widgets at once -->
+      <hmiState id="580" parentId="650" text="Card for app widgets">
         <components>
-          <button id="571" action="581" model="591" text=" " />
-          <button id="572" action="582" model="592" text=" " />
-          <button id="573" action="583" model="593" text=" " />
-          <button id="574" action="584" model="594" text=" " />
-          <button id="575" action="585" model="595" text=" " />
-          <button id="576" action="586" model="596" text=" " />
-          <label id="577" text="Widget: Contents of main menu" />
+          <radiobutton id="571" action="581" model="561" textModel="591" text=" " />
+          <radiobutton id="572" action="582" model="562" textModel="592" text=" " />
+          <radiobutton id="573" action="583" model="563" textModel="593" text=" " />
+          <radiobutton id="574" action="584" model="564" textModel="594" text=" " />
+          <radiobutton id="575" action="585" model="565" textModel="595" text=" " />
+          <radiobutton id="576" action="586" model="566" textModel="596" text=" " />
+          <label id="577" text="A press on that card opens Apps" />
         </components>
       </hmiState>
       <hmiState id="660" parentId="650" text="How to">

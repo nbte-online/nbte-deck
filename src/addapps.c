@@ -8,7 +8,7 @@
  * turns it into the model deck-qnx writes. As a safety net, a model that has not changed for IDLE_GIVE_BACK_S with
  * no install running gives the HMI back too (in case the controller does not reach a hidden HMI); the next change
  * shows the window again.
- * Draws through the SDK (nbte_screen, nbte_ttf, nbte_draw). Draws aa_ui from the model file deck-qnx writes (MODEL_PATH, see aa_ui.h) and draws again when its bytes change.
+ * Draws through the SDK (nbte_screen, nbte_ttf, nbte_draw). Draws aa_ui from the model file deck-qnx writes (MODEL_PATH, see aa_model.h) and draws again when its bytes change.
  * Touch: the HMI keeps every touch and turns a tap into its hidden list's select + press, which lose the column
  * of a tile. So this process also reads the touch reports (nbte_touch, read-only) and writes what lies under the
  * finger to TAP_PATH as "<seq> <time> <command>" (tap N | tapb K | tapback | none); deck-qnx uses it for the press

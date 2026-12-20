@@ -11,9 +11,10 @@
 //
 // ids shared with Deck.xml:
 //   hmiState 650  main: lines 2..4 (raDataModel 612..614, labels 672..674; an empty line is hidden), Approve (602)
-//                 and Deny (603), both shown only while a request waits, Pair new device (raAction 601), Status
-//                 (hmiAction 606 -> 670), How to (hmiAction 605 -> 660), Forget all devices (604, press twice),
-//                 version line (raDataModel 618)
+//                 and Deny (603), both shown only while a request waits, Pair new device (raAction 601),
+//                 Cancel (610), Settings (745, hmiAction 746 -> 740), version line (raDataModel 618)
+//   hmiState 740  Settings: list 741 (model 742, press 743, select 744), focusEvents 747 -> 580, 63 -> 500,
+//                 748 -> 670 and 749 -> 660. Pair and Forget (press twice) run here (settings_list.hpp).
 //   hmiState 670  status: lines 1 and 5..7 (raDataModel 611, 615..617)
 //   hmiState 660  how-to text (static labels)
 //   hmiState 690  queue (Deck >= 1.5.0): header (raDataModel 619, label 699), one button per action (700..707, raAction
@@ -25,12 +26,19 @@
 //                 (addapps-qnx) draws the screen over it; list 711 (raListModel 640, blank rows) is the knob only,
 //                 selectAction 642 and press (raAction 641). A card is hmiState 712 (list 713). Knob ring, open,
 //                 close, Back and the daemon's aa_nav are handled by nbte::DeckWindow (nbte_deck_window.hpp, the
-//                 same code the Apps plugin uses for its "aa open apps" window).
-//   hmiState 580  Widget tile (Deck >= 1.6.4, T57): main screen button 689 (hmiAction 609); one button per home tile
-//                 (571..576, raAction 581..586, text in raDataModel 591..596, "(*)" = chosen). A press moves plugin
-//                 widgets to that tile (sdk nbte_tilestate.hpp) and saves the name in /var/opt/nbtdeck/widget-tile.txt;
-//                 onInit moves them again after an HMI start.
-//   hmiState 500  Contents of main menu (T57): Options > Contents of main menu and button 536 (hmiAction 535) open it;
+//                 same code the Apps plugin uses for its "aa open apps" window). With addapps_view=native: button 715,
+//                 states 720 / 725 with the real rows instead (Deck >= 1.6.21, aa_native.hpp).
+//   hmiState 580  Card for app widgets (Deck >= 1.6.4, T57): Settings (focusEvent 747); a native radiobutton per
+//                 home card (571..576, raAction 581..586, raBoolModel 561..566 = chosen, text 591..596). A press moves
+//                 plugin widgets to that tile (sdk nbte_tilestate.hpp) and saves the name in
+//                 /var/opt/nbtdeck/widget-tile.txt; onInit moves them again after an HMI start.
+//   popupHmiState 760  "A request waits for Approve" (Deck >= 1.6.36, T34): popupEvent 766 opens it over any screen
+//                 when a request waits and neither the main screen (focus) nor the queue (shown) is up; line 767 = the
+//                 request (raDataModel 762), Open App Installer (hmiAction 764 -> 650); the Back key closes it.
+//                 Once per request id (watchRun); deck.conf approve_popup=0 turns it off.
+//   popupHmiState 754  a notification of any app (Deck >= 1.6.38, T34.4, notify_popup.hpp): popupEvent 753, app
+//                 name 751, text 752, Open <App> (button 757, model 758, raAction 750); deck.conf notify_popup=0 = off.
+//   hmiState 500  Contents of main menu (T57): Options > Contents of main menu and Settings (event 63) open it;
 //                 a group per card (ids 2000 + 32 g, see Deck.xml), its variants and Hide as radio rows. Writes
 //                 /var/opt/nbtdeck/pad7 (shown cards in order) and /var/opt/nbtdeck/cards (content, title of new cards).
 // Log: /dev/shmem/deck-app.log
@@ -38,15 +46,19 @@
 #include "bmw_pluginapp.hpp"
 #include "nbte_apps.hpp"
 #include "nbte_deck_window.hpp"
+#include "nbte_deck_list.hpp"
+#include "nbte_firmware.hpp"
 #include "nbte_hmiscan.hpp"
+#include "nbte_hmithread.hpp"
 #include "nbte_tilestate.hpp"
+#include "nbte_config.h"
 
-#define DECK_APP_VERSION "1.6.20"
+#define DECK_APP_VERSION "1.6.39"
 
 namespace {
 
 const unsigned kMainState = 650;
-const unsigned kActPair = 601, kActApprove = 602, kActDeny = 603, kActForget = 604;
+const unsigned kActPair = 601, kActApprove = 602, kActDeny = 603;
 const unsigned kLineModel0 = 611, kLineCount = 7, kStatusModel = 618;
 const unsigned kMainLabel0 = 672, kFirstMainLine = 1, kMainLines = 3;   // labels of lines 2..4 on the main screen
 const unsigned kActCancelTransfer = 610, kCancelTransferButton = 679;
@@ -70,9 +82,15 @@ char g_shown[2048];
 unsigned g_queueRows = 99;                       // rows shown on the queue screen (99 = not set up yet)
 unsigned g_transferId;
 unsigned g_shownId;                              // pending request id in the text on the screen now
-long g_forgetArmed;
+long g_forgetArmed, g_forgotUntil;
 long g_statusUntil;
+bool g_native;                                   // deck.conf: addapps_view not overlay/list (aa_native.hpp)
 bool g_pairStatus;                               // the status line says "Pairing open" (cleared when the daemon closes the window)
+bool g_mainFocus;                                // the main screen 650 has the focus (its focus handler's bool)
+bool g_queueShown;                               // the queue screen 690 is shown
+unsigned g_popupId;                              // the request the popup was opened for (or seen on our screen)
+const unsigned kPopupEvent = 766, kPopupLineModel = 762, kQueueState = 690;
+const unsigned kWatchMs = 2000;
 
 void alog(const char* fmt, ...) {
     char line[400];
@@ -191,13 +209,84 @@ void runnableNoop(void*) {}
 
 void aaNavPoll(bmw::PluginApp* app);
 
+void refreshSettings(bmw::PluginApp* app);
+
 void pollRun(void*) {
     bmw::PluginApp* app = g_live;
     if (!app) { g_polling = false; return; }
     showStatus(app);
+    refreshSettings(app);
     aaNavPoll(app);
     if (++g_polls < kMaxPolls) app->post(reinterpret_cast<bmw::Runnable*>(&g_poll), kPollMs);
     else g_polling = false;
+}
+
+/* T34: every 2 s for the life of the HMI, a look at the daemon's screen.txt. A new pending request while App Installer
+ * is not on the screen opens popup 760 (popupEvent 766: a plain triggerEvent, as UiLab 0.2.9 found; with parameters it
+ * never reaches the HMI). Once per request id: a request seen on our own screen gets no popup later either. */
+#include "notify_popup.hpp"
+
+PollRunnable g_watch;
+void* g_watchVtbl[5];
+bmw::PluginApp* g_watchApp;                      // the app the watch loop is posted on
+bool g_popupOn = true;
+
+/* deck.conf <key>=0 turns a popup off: approve_popup, notify_popup (merged conf, as deckNativeView reads it) */
+bool popupOn(const char* key) {
+    if (!nbte::deckFind()) return true;
+    const size_t n = strlen(key);
+    static char conf[2 * NBTE_CONF_SIZE];
+    nbte_config(conf, nbte::deckServer().conf, "Deck", NBTE_DECK_DATA, NBTE_DECK_DATA);
+    for (const char* line = conf; line && *line;) {
+        if (!strncmp(line, key, n) && line[n] == '=') return line[n + 1] != '0';
+        line = strchr(line, '\n');
+        if (line) line++;
+    }
+    return true;
+}
+
+void watchRun(void*) {
+    bmw::PluginApp* app = g_live;
+    if (!app || app != g_watchApp) return;
+    if (g_popupOn && nbte::deckPid()) {
+        char path[128], text[2048];
+        nbte::deckPath(path, sizeof path, "screen.txt");
+        int n = nbte::deckRead(path, text, sizeof text);
+        unsigned id = n > 0 && !strncmp(text, "id=", 3) ? (unsigned)strtol(text + 3, 0, 10) : 0;
+        if (id && id != g_popupId) {
+            g_popupId = id;
+            if (!g_mainFocus && !g_queueShown) {
+                char line[128] = "";                 // line 2 of the screen text: what the request is
+                const char* p = strchr(text, '\n');
+                if (p) p = strchr(p + 1, '\n');
+                if (p) {
+                    size_t j = 0;
+                    for (p++; *p && *p != '\n' && j + 1 < sizeof line;) line[j++] = *p++;
+                    line[j] = 0;
+                }
+                app->updateModel(kPopupLineModel, line[0] ? line : " ");
+                app->triggerEvent(kPopupEvent);
+                alog("popup for request %u: %s", id, line);
+            }
+        }
+    }
+    notifyScan(app);
+    app->post(reinterpret_cast<bmw::Runnable*>(&g_watch), kWatchMs);
+}
+
+void startWatch(bmw::PluginApp* app) {
+    // posted once per app; watchRun posts itself again. A second onInit in the same HMI process (a hot reload keeps
+    // this library's statics) brings a new app whose queue has no watch yet, so the check is the app, not a flag.
+    if (g_watchApp == app) return;
+    g_watchApp = app;
+    g_watchVtbl[2] = reinterpret_cast<void*>(&runnableNoop);
+    g_watchVtbl[3] = reinterpret_cast<void*>(&runnableNoop);
+    g_watchVtbl[4] = reinterpret_cast<void*>(&watchRun);
+    g_watch.vptr = g_watchVtbl + 2;
+    g_popupOn = popupOn("approve_popup");
+    g_notifyOn = popupOn("notify_popup");
+    alog("approve popup %s, notify popup %s", g_popupOn ? "on" : "off", g_notifyOn ? "on" : "off");
+    app->post(reinterpret_cast<bmw::Runnable*>(&g_watch), kWatchMs);
 }
 
 /* Opens Contents of main menu from the plugin thread: a focusEvent sent inside requestState is dropped. */
@@ -231,6 +320,52 @@ void openScreen(unsigned event, unsigned ms) {
 
 void openContents(unsigned ms) {
     openScreen(kEventCards, ms);
+}
+
+/* New home cards wait for their layouts after an HMI start, and a pad controller may only be made on the HMI thread
+ * (a plugin Runnable runs on another one: the controller's timer then finds no proc unit and the HMI dies). The HMI
+ * thread is reached through nbte_hmithread.hpp: Deck.xml's focusEvent 65 aims at a state no one has
+ * (kHmiThreadTarget). Without the hook the cards join on the next screen change. */
+void addExtraPads(unsigned mgr);
+void cardTitles();
+extern unsigned g_padMgr;
+const unsigned kEventHmiThread = 65, kHmiThreadTarget = 64101;   // Deck.xml focusEvent 65 and its target
+PollRunnable g_cardsRetry;
+void* g_cardsRetryVtbl[5];
+unsigned g_cardsRetries;
+
+/* On the HMI thread: adds the waiting cards, or sets their titles in a pass of its own (titles set in the pass that
+ * adds the cards leave them undrawn). */
+void cardsOnHmiThread() {
+    if (g_padMgr) addExtraPads(g_padMgr);
+    else cardTitles();
+}
+
+void hmiThreadLogLine(const char* line) { alog("%s", line); }
+
+void cardsRetryRun(void*) {
+    if (!g_live) return;
+    if (!g_padMgr) {   // joined: one more event for the titles
+        alog("cards: joined after %u retries", g_cardsRetries);
+        g_live->triggerEvent(kEventHmiThread);
+        return;
+    }
+    if (++g_cardsRetries > 30) {
+        alog("cards: still waiting, the next screen change adds them");
+        return;
+    }
+    g_live->triggerEvent(kEventHmiThread);
+    g_live->post(reinterpret_cast<bmw::Runnable*>(&g_cardsRetry), 2000);
+}
+
+/* Starts the retry once the cards wait for their layouts and the focus hook is in place. */
+void retryCards() {
+    if (!g_live || !g_padMgr || !nbte::hmiThreadInstall(kHmiThreadTarget, &cardsOnHmiThread, &hmiThreadLogLine)) return;
+    g_cardsRetryVtbl[2] = g_cardsRetryVtbl[3] = reinterpret_cast<void*>(&runnableNoop);
+    g_cardsRetryVtbl[4] = reinterpret_cast<void*>(&cardsRetryRun);
+    g_cardsRetry.vptr = g_cardsRetryVtbl + 2;
+    g_cardsRetries = 0;
+    g_live->post(reinterpret_cast<bmw::Runnable*>(&g_cardsRetry), 2000);
 }
 
 void startPolling(bmw::PluginApp* app) {
@@ -297,29 +432,31 @@ bool onDeny(void*, const bmw::Parcel&) { decide(false); return true; }
 bool onForget(void*, const bmw::Parcel&) {
     if (!g_live) return true;
     long now = (long)time(0);
-    if (!g_forgetArmed || now - g_forgetArmed > 5) {
+    if (!g_forgetArmed || now - g_forgetArmed >= 5) {
         g_forgetArmed = now;
         setStatus(g_live, "Again in 5 s = unpair ALL", 5);
         return true;
     }
     g_forgetArmed = 0;
     ensureServer();
-    if (sendCmd("forget")) setStatus(g_live, "All devices unpaired", 6);
+    if (sendCmd("forget")) {
+        g_forgotUntil = now + 6;
+        setStatus(g_live, "All devices unpaired", 6);
+    }
     return true;
 }
 
 // ---- Widget tile: the home tile that shows plugin widgets (nbte_tilestate.hpp) ------------------------------------
-const unsigned kActTile0 = 581, kTileModel0 = 591;
+const unsigned kActTile0 = 581, kTileChosen0 = 561, kTileModel0 = 591;
 const char* const kTilePath = "/var/opt/nbtdeck/widget-tile.txt";
 const char* const kTileTitles[nbte::kHomeTileCount] = {"ConnectedDrive", "Media/Radio", "Communication",
                                                        "Navigation",     "My Vehicle",  "Notifications"};
 unsigned g_tile;                                 // index in nbte::kHomeTiles; 0 = ConnectedDrive, the stock place
 
 void showTiles(bmw::PluginApp* app) {
-    char row[48];
     for (unsigned i = 0; i < nbte::kHomeTileCount; i++) {
-        snprintf(row, sizeof row, "%s %s", i == g_tile ? "(*)" : "( )", kTileTitles[i]);
-        app->updateModel(kTileModel0 + i, row);
+        app->updateModel(kTileModel0 + i, kTileTitles[i]);
+        app->updateModel(kTileChosen0 + i, i == g_tile);
     }
 }
 
@@ -380,9 +517,41 @@ bool writeText(const char* path, const char* text, int len);
 /* T57 home cards (the new cards, their order and our Contents of main menu) patch the HMI at run time and are not
  * tried on a car yet (2026-12-18: they crashed the owner's unit). Only with the flag file /var/opt/nbtdeck/cards-on,
  * which nothing on the car makes: without it the HMI keeps its stock six cards and its own Contents of main menu. */
+/* Every fixed address the home cards call or read, with its word on the ID6 HmiMain3D they were made on (read from
+ * the firmware dump, nothing stock in the repo but these words). One word off and the cards stay off. */
+const nbte::FirmwareWord kCardsFirmware[] = {
+    // std::string(const char*), ~std::string, CGfxDataObservable::trigger: PLT stubs (the third word names the slot)
+    {0x021213c, 0xe28fc636u}, {0x0212140, 0xe28cca23u}, {0x0212144, 0xe5bcf28cu},
+    {0x0210b7c, 0xe28fc636u}, {0x0210b80, 0xe28cca24u}, {0x0210b84, 0xe5bcf10cu},
+    {0x02107bc, 0xe28fc636u}, {0x02107c0, 0xe28cca24u}, {0x02107c4, 0xe5bcf38cu},
+    // operator new, CHmiCDrPadController ctor, its setStates, the factory entry by CID, the view release
+    {0x0279810, 0xe92d4800u}, {0x0279814, 0xe28db004u}, {0x0279818, 0xebfe5560u},
+    {0x0395b1c, 0xe92d4830u}, {0x0395b20, 0xe28db00cu}, {0x0395b24, 0xe1a04000u},
+    {0x0395580, 0xe92d4830u}, {0x0395584, 0xe5903000u}, {0x0395588, 0xe1a04000u},
+    {0x18d8994, 0xe92d4810u}, {0x18d8998, 0xe28db008u}, {0x18d899c, 0xe1a04000u},
+    {0x02803d8, 0xe92d4830u}, {0x02803dc, 0xe5903000u}, {0x02803e0, 0xe28db00cu},
+    {0x2abb674, 0x00395580u},   // CDr pad vtable: setStates
+    {0x2abb6bc, 0x0039562cu},   // CDr pad vtable: padClicked
+    {0x2b1e620, 0x00558260u},   // Media pad vtable
+    {0x378ce90, 0x018d9838u},   // CHmiUIFactory vtable
+    {0x37872d0, 0x01838184u},   // CHmiPadManager vtable
+    {0x3792018, 0x01974078u},   // main menu carousel vtable
+    {0x2d7ba18, 0x01060d30u},   // CRhmiPadService vtable
+    {0x378eaa4, 0x018fc3fcu},   // title binding vtable
+    {0x378ead0, 0x018fd5c8u},   // title observer vtable
+};
+
 bool cardsOn() {
     static int on = -1;
-    if (on < 0) on = access("/var/opt/nbtdeck/cards-on", 0) == 0;
+    if (on >= 0) return on == 1;
+    on = access("/var/opt/nbtdeck/cards-on", 0) == 0;
+    unsigned bad = 0;
+    if (on && !nbte::firmwareMatches(kCardsFirmware, sizeof kCardsFirmware / sizeof kCardsFirmware[0], &bad)) {
+        alog("cards: other firmware at %08x, the main menu stays stock", bad);
+        on = 0;
+    } else if (on) {
+        alog("cards: on, firmware checked");
+    }
     return on == 1;
 }
 
@@ -463,7 +632,7 @@ void hookStateRequest(bool on) {
     g_stateRequest = reinterpret_cast<StateRequest>(kStockStateRequest);
     if (*slot == value) return;
     int rc = nbte::remapCodeWords(where & ~0xfffu, &where, &value, 1);
-    alog("state hook: %s -> %d", on ? "on" : "off", rc);
+    alog("state hook: %s -> %d (slot %08x now %08x)", on ? "on" : "off", rc, where, *slot);
 }
 
 /* The in-order successor of a std::_Rb_tree node (parent +4, left +8, right +12); `header` when there is none. */
@@ -653,7 +822,10 @@ unsigned extraPadWidget(unsigned factory, unsigned k) {
     }
     const unsigned* vt = *reinterpret_cast<const unsigned* const*>(factory);
     reinterpret_cast<void (*)(unsigned, unsigned*)>(vt[7])(factory, &g_pads[k].name);
-    return padWidget(factory, cid);
+    w = padWidget(factory, cid);
+    static unsigned tries[kMaxPads];
+    if (!w && ++tries[k] % 50 == 1) alog("pad %u: layout %u loaded, no widget yet (try %u)", k, cid, tries[k]);
+    return w;
 }
 
 /* setStates override: like the stock CDr one (0x395580) but with the card's own pad layout. */
@@ -847,6 +1019,7 @@ void addExtraPads(unsigned mgr) {
             continue;
         }
         if (!extraPadWidget(factory, k)) { waiting = true; continue; }
+        alog("pad %u: widget ready, new controller", k);
         g_pads[k].ctrl = newPadController();
         reinterpret_cast<void (*)(unsigned, int, int, unsigned, int)>(vt[2])(mgr, 3, order[i], g_pads[k].ctrl, 1);
         alog("pad %u: state %u registered, layout %u", k, order[i], padLayout(k));
@@ -1814,16 +1987,30 @@ void aaShown(unsigned level, const bmw::Parcel& p) {
 }
 
 bool onAaShown(void*, const bmw::Parcel& p) { aaShown(0, p); return true; }
+bool onQueueShown(void*, const bmw::Parcel& p) { bool on = false; p.readBool(on); g_queueShown = on; return true; }
 bool onAaCardShown(void*, const bmw::Parcel& p) { aaShown(1, p); return true; }
 
-void aaNavPoll(bmw::PluginApp* app) { nbte::deckPoll(g_aa, app); }
+#include "aa_native.hpp"
+#include "settings_list.hpp"
+
+void aaNavPoll(bmw::PluginApp* app) {
+    if (!g_native) { nbte::deckPoll(g_aa, app); return; }
+    nativeRefresh(app);
+    nbte::deckPoll(g_aaNative, app);
+}
 
 // Back from the tiles lands on the Add apps button, whose preview pane keeps 710 "shown": the main screen taking the
 // focus is what tells the window to go.
-bool onMainFocus(void*, const bmw::Parcel&) {
-    alog("main focus");
+bool onMainFocus(void*, const bmw::Parcel& p) {
+    bool on = false;
+    p.readBool(on);
+    g_mainFocus = on;
+    if (on && g_shownId) g_popupId = g_shownId;  // seen here: no popup for it later
+    alog("main focus %d", (int)on);
     showLanguage();
     nbte::deckClose(g_aa);                       // 710 stays "shown": the preview pane still shows it
+    nbte::deckClose(g_aaNative);
+    if (g_live) { g_native = nbte::deckNativeView(); showNativeButton(g_live); }
     if (g_live) { ensureServer(); g_shown[0] = 0; showStatus(g_live); startPolling(g_live); }
     return true;
 }
@@ -1841,7 +2028,13 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActApprove, &onApprove);
     addAction(self, kActCancelTransfer, &onCancelTransfer);
     addAction(self, kActDeny, &onDeny);
-    addAction(self, kActForget, &onForget);
+    addAction(self, kActNotifyOpen, &onNotifyOpen);
+    addAction(self, 743, &onSettingsPress);
+    addAction(self, 744, &onSettingsSelect);
+    bmw::ActionDelegate settings;
+    settings.object = self;
+    settings.stub = &onSettingsShown;
+    self->addHandler(740, bmw::kHandlerShown, settings);
     addAction(self, kActQueueApprove, &onApprove);
     addAction(self, kActQueueCancel, &onDeny);
     addAction(self, kActQueueRow0 + 0, &onQueueRow<0>);
@@ -1866,6 +2059,10 @@ bool appOnInit(bmw::PluginApp* self) {
     f.object = self;
     f.stub = &onMainFocus;
     self->addHandler(kMainState, bmw::kHandlerFocus, f);
+    bmw::ActionDelegate queue;
+    queue.object = self;
+    queue.stub = &onQueueShown;
+    self->addHandler(kQueueState, bmw::kHandlerShown, queue);
     bmw::ActionDelegate shown;
     shown.object = self;
     shown.stub = &onAaShown;
@@ -1874,13 +2071,27 @@ bool appOnInit(bmw::PluginApp* self) {
     card.object = self;
     card.stub = &onAaCardShown;
     self->addHandler(kAddAppsCard, bmw::kHandlerShown, card);
+    addAction(self, kActNativePress, &onNativePress);
+    addAction(self, kActNativeSelect, &onNativeSelect);
+    addAction(self, kActNativeCardPress, &onNativeCardPress);
+    addAction(self, kActNativeCardSelect, &onNativeSelect);
+    bmw::ActionDelegate nativeList;
+    nativeList.object = self;
+    nativeList.stub = &onNativeShown;
+    self->addHandler(kNativeList, bmw::kHandlerShown, nativeList);
+    bmw::ActionDelegate nativeCard;
+    nativeCard.object = self;
+    nativeCard.stub = &onNativeCardShown;
+    self->addHandler(kNativeCard, bmw::kHandlerShown, nativeCard);
     bmw::ActionDelegate contents;
     contents.object = self;
     contents.stub = &onContentsShown;
     self->addHandler(kCardsState, bmw::kHandlerShown, contents);
     bool ok = self->onInit();
-    showLanguage();
     nbte::deckFind();
+    g_native = nbte::deckNativeView();
+    showNativeButton(self);
+    showLanguage();
     if (nbte::deckPid()) sendCmd("aa close");   // a new HMI: an Add apps window of the last one must not stay up
     setStatus(self, kStatusIdle, 0);
     loadTile();
@@ -1896,6 +2107,8 @@ bool appOnInit(bmw::PluginApp* self) {
     showText(self, nbte::deckServer().exe[0] ? "id=0\n\nOpen to start the installer\n\n\n\n\n\n\n" : "id=0\n\ndeck-qnx missing\n\n\n\n\n\n");
     logPadService();
     logPadManager();
+    retryCards();
+    startWatch(self);
     alog("onInit -> %d, server %s", (int)ok, nbte::deckServer().exe[0] ? nbte::deckServer().exe : "(missing)");
     return ok;
 }
@@ -1914,6 +2127,7 @@ void appOnFinalize(bmw::PluginApp* self) {
     appsTitle(false);
     hookStateRequest(false);
     hookSetActivePad(false);
+    nbte::hmiThreadRemove(&hmiThreadLogLine);
     unhookPadTable();
     unhookCarPlayKeys();
     self->onFinalize();

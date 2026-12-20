@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.37",
+  "sha256": "70990c12c26e37dfbff9628227908d9cf81590c683777e22a8bb8f1b92218364",
+  "bytes": 844318,
+  "files": 10,
+  "released": "2026-12-20",
+  "notes": [
+    "Settings in one native iDrive list with icons: pair, paired devices, widget tile, main menu contents, status, how to, forget all. The main screen keeps Add apps and Pair new device."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "1543178739e5e3fec8538214182a13e4ac0c0166"
+}

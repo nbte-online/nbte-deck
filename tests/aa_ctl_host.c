@@ -8,6 +8,7 @@
 #include "aa_lang.h"
 #include "aa_ui.h"
 #include "aa_version.h"
+#include "nbte_deck_rows.h"
 
 static int failures;
 
@@ -43,7 +44,7 @@ static void test_catalog_chunks(AaCtl *a) {
     char id[33];
     CHECK(aa_ctl_field(a, 1, 1, id, sizeof id) == 0 && !strcmp(id, "RCDash"));
     CHECK(has(a, "app\tRCDash\tDash\tdash\t-\t2.0.0\t\t\nview\tlist\n"));          /* ours only, newline added */
-    CHECK(has(a, "tabs\tOfficial\tCommunity\ntab\t0\n"));
+    CHECK(has(a, "tabs\tnbte.online apps\tCommunity apps\ntab\t0\n"));
     CHECK(!has(a, "layout\t"));                                                         /* the grid by default */
     a->list_layout = 1;
     CHECK(has(a, "layout\tlist\n"));
@@ -62,11 +63,24 @@ static void test_ring_and_install(AaCtl *a) {
     CHECK(!aa_ctl_consents(a, "RCDash", 101));
     CHECK(aa_ctl_consents(a, "HeroSwap", 101));
     CHECK(!aa_ctl_consents(a, "HeroSwap", 102));          /* one install per press */
-    CHECK(has(a, "buttons\tBack\n"));                     /* busy: Back only */
-    aa_ctl_command(a, "ring 1", 0);
-    CHECK(a->button == 0);
+    /* busy: the same buttons, so the native list's focus row keeps its action; only Back works until the job ends */
+    CHECK(has(a, "buttons\tOpen\tUpdate\tRemove\tBack\n"));
+    aa_ctl_command(a, "press", 0);                       /* Update again while it runs: nothing */
+    CHECK(a->card && !aa_ctl_consents(a, "HeroSwap", 103) && a->progress == 0);
+    a->progress = 100;                                   /* done: the installed version is the latest now */
+    {
+        static const char done[] = "account\towner\napp\tHeroSwap\tHero\tswap\t1.1.0\t1.1.0\n";
+        CHECK(aa_ctl_catalog(a, 0, (unsigned)strlen(done), (const uint8_t *)done, (unsigned)strlen(done)) == 1);
+    }
+    CHECK(has(a, "buttons\tOpen\tUpdated\tRemove\tBack\n"));     /* the slot stays: no Remove under the focus */
     aa_ctl_command(a, "press", 0);
-    CHECK(!a->card);
+    CHECK(a->card && !a->action);
+    aa_ctl_command(a, "ring 9", 0);
+    aa_ctl_command(a, "press", 0);
+    CHECK(!a->card && !has(a, "Updated"));
+    unsigned total = (unsigned)strlen(CATALOG);           /* the rest of the tests go on from the job running */
+    CHECK(aa_ctl_catalog(a, 0, total, (const uint8_t *)CATALOG, total) == 1);
+    a->progress = 0;
 }
 
 static void test_settings_tile(AaCtl *a) {
@@ -229,9 +243,24 @@ static void test_language(AaCtl *a) {
     aa_lang_set("en");
 }
 
+/* the daemon's model now as the native rows (addapps_view=native) -> rows; *focus: the row the list should be on */
+static int native_rows(const AaCtl *a, AaRow *rows, int *focus) {
+    static AaModel m;
+    static char model[AA_CAT_CAP + 512];
+    aa_ctl_model(a, model, sizeof model);
+    aa_parse(&m, model);
+    int n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    *focus = aa_native_focus(&m, rows, n);
+    return n;
+}
+
+static void test_home_arrange(AaCtl *a);
+
 /* the own main menu (T57): the stock sections, Apps, the installed apps; a section press opens its HMI state */
 static void test_home_mode(AaCtl *a) {
-    static char avail[2048], saved[2048];
+    static AaRow rows[AA_MAX_ROWS];
+    int n, focus;
+    static char avail[2048];
     aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\napp\tDeck\tApp Installer\t-\t1.6.12\n");
     aa_ctl_home_available(a, avail, sizeof avail);
     CHECK(strstr(avail, "@20\tMedia/Radio\n") && strstr(avail, "#apps\tApps\n") && strstr(avail, "Weather\tWeather\n"));
@@ -243,25 +272,50 @@ static void test_home_mode(AaCtl *a) {
     aa_ctl_command(a, "open home", 0);
     CHECK(a->mode == AA_MODE_HOME && a->home && a->sel == 0 && has(a, "mode\thome\n"));
     CHECK(has(a, "htile\tWeather\tWeather\tbig\t1\t") && !has(a, "htile\t@40\t"));
+    n = native_rows(a, rows, &focus);                    /* native: a row a tile, a press opens it */
+    CHECK(n == aa_home_rows(&a->hm) && !strcmp(rows[0].text, "Weather") && rows[0].kind == AA_ROW_TAP);
+    CHECK(rows[1].arg == 1 && rows[1].image == aa_icon_image("@20") && rows[1].image != aa_icon_image("_store"));
+    CHECK(focus == 0);
     aa_ctl_command(a, "tap 2", 0);                       /* Weather, Media, Communication */
     CHECK(a->action == AA_ACT_OPEN && !strcmp(a->target, "@30") && !a->open);
     a->action = AA_ACT_NONE;
+    test_home_arrange(a);
+}
+
+/* Home arranging: a tile's card (Move, Show, Size), carrying it with the knob and with native rows, the Apps tile */
+static void test_home_arrange(AaCtl *a) {
+    static AaRow rows[AA_MAX_ROWS];
+    int n, focus;
+    static char saved[2048];
     aa_ctl_command(a, "open home", 0);
     aa_ctl_command(a, "edit", 0);                        /* MENU again: arranging, every tile listed */
     CHECK(a->hm.edit == AA_EDIT_ARRANGE && has(a, "htile\t@40\tNavigation\tsmall\t0\t") && aa_ctl_level(a) == 1);
     aa_ctl_command(a, "ring 1", 0);                      /* Navigation (hidden), right after Weather */
     aa_ctl_command(a, "press", 0);
     CHECK(a->hm.card && has(a, "buttons\tMove\tShow\tSize: small\tDone\n") && aa_ctl_level(a) == 2);
+    n = native_rows(a, rows, &focus);                    /* the card: the options first, then the tile */
+    CHECK(n == 5 && rows[0].kind == AA_ROW_BUTTON && !strcmp(rows[1].text, "Show") && rows[1].arg == 1);
+    CHECK(!strcmp(rows[4].text, "Navigation") && rows[4].kind == AA_ROW_INFO && focus == 0);
     aa_ctl_command(a, "tapb 1", 0);                      /* Show */
     CHECK(a->hm.t[aa_home_index(&a->hm, a->sel)].on);
     aa_ctl_command(a, "tapb 2", 0);                      /* Size: wide */
     CHECK(a->hm.t[aa_home_index(&a->hm, a->sel)].size == AA_SIZE_WIDE);
     aa_ctl_command(a, "tapb 0", 0);                      /* Move: the knob carries it up to the top */
     CHECK(a->hm.edit == AA_EDIT_MOVE && !a->hm.card);
+    n = native_rows(a, rows, &focus);                    /* the carried tile is marked */
+    CHECK(!strcmp(rows[1].text, "\xc2\xbb Navigation") && focus == 1);
     aa_ctl_command(a, "ring -1", 0);
     CHECK(a->sel == 0 && !strcmp(a->hm.t[0].id, "@40"));
     aa_ctl_command(a, "press", 0);                       /* put down */
     CHECK(a->hm.edit == AA_EDIT_ARRANGE);
+    aa_ctl_command(a, "press", 0);                       /* a native row press while moving: there and down */
+    aa_ctl_command(a, "tapb 0", 0);
+    aa_ctl_command(a, "tap 1", 0);
+    CHECK(a->hm.edit == AA_EDIT_ARRANGE && a->sel == 1 && !strcmp(a->hm.t[1].id, "@40"));
+    aa_ctl_command(a, "press", 0);
+    aa_ctl_command(a, "tapb 0", 0);
+    aa_ctl_command(a, "tap 0", 0);                       /* and back to the top */
+    CHECK(a->hm.edit == AA_EDIT_ARRANGE && !strcmp(a->hm.t[0].id, "@40"));
     aa_ctl_command(a, "back", 0);
     CHECK(a->hm.edit == AA_EDIT_OFF && aa_ctl_level(a) == 0);
     aa_home_save(&a->hm, saved, sizeof saved);
@@ -278,8 +332,107 @@ static void test_home_mode(AaCtl *a) {
     aa_ctl_command(a, "close", 0);
 }
 
+/* actions carry icons in the tiles' style: the filter row two arrows, a card's buttons by their label */
+static void test_action_icons(void) {
+    AaModel am;
+    AaRow ar[16];
+    char text[1024];
+    aa_parse(&am, "view\tlist\ntabs\tnbte.online apps\tCommunity apps\ntab\t0\n");
+    CHECK(aa_native_rows(&am, ar, 16) >= 1 && ar[0].image == aa_icon_image("_switch") && ar[1].image == 0);
+    snprintf(text, sizeof text, "view\tcard\nsel\t1\nbuttons\tOpen\tUpdate\tRemove\tBack\n%s", CATALOG);
+    aa_parse(&am, text);
+    CHECK(aa_native_rows(&am, ar, 16) >= 4 && ar[0].image == aa_icon_image("_open"));
+    CHECK(ar[1].image == aa_icon_image("_update") && ar[2].image == aa_icon_image("_forget"));
+    CHECK(ar[3].image == aa_icon_image("_back") && ar[3].image != aa_icon_image("_store"));
+}
+
+/* addapps_view=native: the model as rows of the HMI's lists, and what a press on each sends */
+static void test_native_rows(void) {
+    static AaModel m;
+    static AaRow rows[AA_MAX_ROWS];
+    static char text[1024];
+    snprintf(text, sizeof text, "view\tlist\nsel\t2\nrestart\t1\n%s", CATALOG);
+    aa_parse(&m, text);
+    int n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(n == 5 && rows[0].kind == AA_ROW_TAP && rows[0].arg == 0 && !strcmp(rows[0].text, "Settings"));
+    CHECK(!strcmp(rows[1].text, "Hero  -  Update to 1.1.0") && rows[1].arg == 1);
+    CHECK(!strcmp(rows[2].text, "Dash  -  Get 2.0.0") && rows[2].arg == 2);
+    CHECK(rows[4].arg == 4 && !strcmp(rows[4].text, "Restart iDrive now"));
+    CHECK(aa_native_focus(&m, rows, n) == 2);
+    {   /* a row too long for the list: the short form, then the name cut */
+        AaModel longm;
+        aa_parse(&longm, "view\tlist\napp\tRC\tRaceChrono Display\tx\t1.2.0\t1.3.0\t0\t0\n"
+                         "app\tLong\tA very long application name here\tx\t-\t2.0.0\t0\t0\n");
+        AaRow lr[8];
+        int ln = aa_native_rows(&longm, lr, 8);
+        CHECK(ln >= 3 && !strcmp(lr[ln - 2].text, "RaceChrono Display - Update 1.3.0"));
+        CHECK(!strcmp(lr[ln - 1].text, "A very long applicat.. - Get 2.0.0"));
+    }
+    CHECK(aa_native_rows(&m, rows, 2) == 2);             /* never past cap */
+    /* icons: the first tile's and each app's ImageID; "Hero" has no icon of its own -> the store's */
+    CHECK(rows[0].image == aa_icon_image("_settings") && rows[0].image > 0);
+    CHECK(rows[4].image == aa_icon_image("_restart") && rows[4].image != aa_icon_image("_store"));   /* an action */
+    CHECK(rows[1].image == aa_icon_image("_store") && aa_icon_image("Weather") != aa_icon_image("_store"));
+    CHECK(aa_icon_image("Deck") == 1);                   /* ImageID = index in AA_ICONS + 1, as aa_images writes */
+    snprintf(text, sizeof text, "view\tcard\nsel\t1\nstatus\tDownloading\nprogress\t40\n%s", CATALOG);
+    aa_parse(&m, text);
+    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    /* while it runs the progress stands where the action was and Back stays second: the HMI keeps the focus row */
+    CHECK(n >= 4 && rows[0].kind == AA_ROW_INFO && !strcmp(rows[0].text, "Downloading 40%"));
+    CHECK(rows[1].kind == AA_ROW_BUTTON && rows[1].arg == 0 && !strcmp(rows[1].text, "Back"));
+    CHECK(!strcmp(rows[2].text, "Hero") && !strcmp(rows[3].text, "Update to 1.1.0"));
+    snprintf(text, sizeof text, "view\tcard\nsel\t1\nprogress\t-1\n%s", CATALOG);
+    aa_parse(&m, text);
+    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(!strcmp(rows[0].text, "Update") && rows[0].arg == 0 && !strcmp(rows[1].text, "Back") && rows[1].arg == 1);
+    CHECK(!strcmp(rows[n - 1].text, "swap") && rows[n - 1].kind == AA_ROW_INFO);
+    snprintf(text, sizeof text, "view\tcard\nsel\t1\nprogress\t100\nstatus\tInstalled Hero. Restart iDrive (the last "
+             "item) when you are done\n%s", CATALOG);       /* done (100): the status wraps, no percentage */
+    aa_parse(&m, text);
+    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(!strcmp(rows[4].text, "Installed Hero. Restart iDrive"));
+    CHECK(!strcmp(rows[5].text, "(the last item) when you are"));
+    aa_lang_set("ru");                                   /* wrapped by characters: Cyrillic is 2 bytes each */
+    aa_parse(&m, "view\tlist\n");                     /* not linked: "Connect this car ..." */
+    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(n >= 3 && rows[n - 1].kind == AA_ROW_INFO);
+    for (int r = 1; r < n; r++) {
+        int chars = 0;
+        for (const unsigned char *p = (const unsigned char *)rows[r].text; *p; p++) chars += (*p & 0xc0) != 0x80;
+        CHECK(chars <= 30 && chars > 10 && (rows[r].text[0] & 0xc0) != 0x80);
+    }
+    CHECK(!strcmp(rows[1].text, "Сначала привяжите автомобиль к"));   /* 30 characters, 56 bytes */
+    aa_lang_set("en");
+    aa_parse(&m, "view\tconnect\ncode\tABCD-EFGH\t90\n");
+    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(!strcmp(rows[1].text, "Code: ABCD-EFGH   (Good for 90 s)") && rows[2].kind == AA_ROW_BUTTON);
+}
+
+/* the rows deck-qnx writes for a plugin's lists (nbte_deck_rows.h): what goes in comes out, presses map to commands */
+static void test_deck_rows(void) {
+    NbteDeckRow rows[3] = {{'t', 0, 5, "Settings"}, {'b', 2, 0, "Back\tnow"}, {'i', 0, 0, "Caf\xc3\xa9 \xd0\x96"}};
+    NbteDeckRow back[NBTE_DECK_ROWS_MAX];
+    char text[1024], cmd[32];
+    int level, focus;
+    int len = nbte_deck_rows_format(rows, 3, 2, 1, text, sizeof text);
+    CHECK(len > 0 && !strncmp(text, "level\t2\nfocus\t1\nt\t0\t5\tSettings\n", 31));
+    CHECK(nbte_deck_rows_parse(text, back, NBTE_DECK_ROWS_MAX, &level, &focus) == 3 && level == 2 && focus == 1);
+    CHECK(back[0].kind == 't' && back[0].image == 5 && !strcmp(back[0].text, "Settings"));
+    CHECK(!strcmp(back[1].text, "Back now") && back[1].arg == 2);       /* a tab in a text cannot break the line */
+    CHECK(!strcmp(nbte_deck_row_command(&back[0], cmd, sizeof cmd), "aa tap 0"));
+    CHECK(!strcmp(nbte_deck_row_command(&back[1], cmd, sizeof cmd), "aa tapb 2"));
+    CHECK(!nbte_deck_row_command(&back[2], cmd, sizeof cmd));
+    nbte_latin1(back[2].text);
+    CHECK(!strcmp(back[2].text, "Caf\xe9 ?"));
+    CHECK(nbte_deck_rows_format(rows, 3, 0, 0, text, 30) < 30);         /* a short buffer cuts whole rows */
+    CHECK(nbte_deck_rows_parse("level\t1\nx\tbad\n", back, 4, &level, &focus) == 0 && level == 1);
+}
+
 int main(void) {
     static AaCtl a;
+    test_native_rows();
+    test_action_icons();
+    test_deck_rows();
     test_versions();
     aa_ctl_init(&a);
     aa_ctl_command(&a, "open", 0);

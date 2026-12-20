@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.35",
+  "sha256": "47f8ef783822dfc0734062c6f2e3c323264c9825e0fc9541fe78ef439cdd2e34",
+  "bytes": 753838,
+  "files": 10,
+  "released": "2026-12-20",
+  "notes": [
+    "Steadier lab home cards (off by default): their code on the iDrive thread now shares one safe hook with other apps"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "5849ecf94f769a61835aac02aea79f4986affbdd"
+}

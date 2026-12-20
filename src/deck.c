@@ -12,9 +12,11 @@
  *                  aa open | aa close | aa press), aa_ring (the Add apps ring list's row, rewritten per notch), deck.log
  *
  * Add apps (Deck >= 1.6.0, T42): "aa open" starts the renderer (aa_renderer=, default <plugins>/Deck/addapps-qnx;
- * "none" = no renderer; screen_lib= becomes its BDFS_SCREEN_LIB, default <plugins>/_emu/sidecar-wrap.so when that
- * emulator-only wrapper is there) and writes its model (aa_model=, default
- * /dev/shmem/addapps.txt, format aa_ui.h); the catalog comes from the paired account (CATALOG, ndk_proto.h), asked for
+ * "none" = no renderer, nor after an "aa open ... native" (addapps_view=native, the default), where a plugin
+ * (Deck, Apps) shows the window in its own HMI lists from the rows deck-qnx writes to <state>/aa_rows (nbte_deck_rows.h);
+ * screen_lib= becomes its BDFS_SCREEN_LIB, default <plugins>/_emu/sidecar-wrap.so when that emulator-only wrapper is
+ * there) and writes its model (aa_model=, default
+ * /dev/shmem/addapps.txt, format aa_model.h); the catalog comes from the paired account (CATALOG, ndk_proto.h), asked for
  * with the sync header X-Want. Install pressed there = consent for that install from a "web:" client (aa_ctl.h).
  * Data dir (persistent /var): clients.txt (paired devices: id, key, name), incoming.pkg, stage/, backup/<App>.<time>/
  *
@@ -51,9 +53,12 @@
 #include "nbte_attention.h"
 #include "nbte_config.h"
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
+#include "aa_model.h"                   /* its rows for the HMI's own lists (addapps_view=native) */
+#include "nbte_deck_rows.h"
+#include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.22"
+#define DECK_VERSION "1.6.39"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -581,7 +586,11 @@ static void write_screen(void) {
                            g_q[i].title);
     }
     if (g_xfer.active && tn < (int)sizeof text)
-        snprintf(text + tn, sizeof text - (size_t)tn, "transfer=%u\n", g_xfer.id);
+        tn += snprintf(text + tn, sizeof text - (size_t)tn, "transfer=%u\n", g_xfer.id);
+    if (tn < (int)sizeof text)
+        tn += snprintf(text + tn, sizeof text - (size_t)tn, "devices=%d\n", g_nclients);
+    if (cloud_online() && tn < (int)sizeof text)
+        snprintf(text + tn, sizeof text - (size_t)tn, "online=%s\n", g_cl.host);
     if (!strcmp(text, g_last_screen)) return;
     snprintf(g_last_screen, sizeof g_last_screen, "%s", text);
     pathf(path, sizeof path, g_state, "screen.txt");
@@ -629,6 +638,7 @@ static void queue_match(void) {
 /* ---- Add apps (T42): state is aa_ctl.c, here the files, the renderer and the install it asked for ------------- */
 static AaCtl g_aa;
 static int g_aa_list_layout;                  /* deck.conf addapps_view=list: the plain list, not the icon grid */
+static int g_aa_native_open;                  /* the plugin opened with "aa open native": it draws, whatever the conf */
 static char g_aa_model[160] = "/dev/shmem/addapps.txt", g_aa_renderer[200] = "", g_screen_lib[200] = "";
 static char g_aa_job[33];                         /* the app Install was pressed for, until it is done or failed */
 static unsigned g_aa_req;                         /* its request id, 0 until COMMIT */
@@ -2242,7 +2252,9 @@ static void aa_spawn(void) {
     char exe[200], lib[220], out[200];
     if (g_aa_renderer[0]) snprintf(exe, sizeof exe, "%s", g_aa_renderer);
     else snprintf(exe, sizeof exe, "%s/Deck/addapps-qnx", g_plugins);
-    if (!strcmp(exe, "none")) return;
+    /* native: the plugin's own lists, nothing drawn over them. The opener decides, not deck.conf: an older plugin
+     * opens without "native" and needs the renderer even where the conf says native */
+    if (!strcmp(exe, "none") || g_aa_native_open) return;
     char e0[] = PROG_PATH;
     char e1[] = PROG_LIBS;
     char emu_lib[200];                    /* only the emulator has this wrapper: it shows the window there */
@@ -2432,6 +2444,64 @@ static void aa_note_step(long now) {
              aa_tr(cloud_online() ? "Online." : "Offline: they go when the car is online."));
 }
 
+/* The live line of each app's tile (nbte_tileinfo.h: the temperature, the next turn), read again every few seconds
+ * while the window is open; the stock sections and Apps have none. */
+static void aa_home_live(void) {
+    char info[NBTE_TILE_INFO_TEXT];
+    for (int i = 0; i < g_aa.hm.n; i++) {
+        const char *id = g_aa.hm.t[i].id;
+        if (id[0] == '@' || id[0] == '#') continue;
+        nbte_tile_info_read(id, info, sizeof info);
+        aa_home_info(&g_aa.hm, id, info);
+    }
+}
+
+/* Home's tiles (aa_home.h): the owner's order, shown and sizes from home-tiles.txt, merged with what there is now
+ * (the stock sections, Apps, the installed apps), so a new app shows up and a removed one is gone. On every opening
+ * of Home: the file is the truth, the memory only between openings. */
+static void aa_home_open(void) {
+    static char saved[AA_HOME_MAX * 64], avail[AA_HOME_MAX * 96];
+    char path[200];
+    pathf(path, sizeof path, g_data, "home-tiles.txt");
+    if (read_small(path, saved, sizeof saved) <= 0) saved[0] = 0;
+    aa_home_load(&g_aa.hm, saved);
+    aa_ctl_home_available(&g_aa, avail, sizeof avail);
+    aa_home_merge(&g_aa.hm, avail);
+    aa_home_live();
+}
+
+/* an arranged Home is saved at once: Move, Show / Hide and Size survive an HMI restart */
+static void aa_home_keep(void) {
+    static char text[AA_HOME_MAX * 64];
+    char path[200];
+    if (!g_aa.hm.dirty) return;
+    int n = aa_home_save(&g_aa.hm, text, sizeof text);
+    pathf(path, sizeof path, g_data, "home-tiles.txt");
+    if (n >= 0 && write_atomic(path, text, (size_t)n, 0644) == 0) g_aa.hm.dirty = 0;
+}
+
+/* The window as rows of a plugin's own HMI lists (nbte_deck_rows.h): the same model the renderer draws, cut into the
+ * rows of the depth the window is at (aa_native_rows), each with the command a press sends back. */
+static void aa_write_rows(const char *model) {
+    static AaModel m;
+    static AaRow rows[AA_MAX_ROWS];
+    static NbteDeckRow out[NBTE_DECK_ROWS_MAX];
+    static char text[NBTE_DECK_ROWS_MAX * (NBTE_DECK_ROW_TEXT + 24) + 64];
+    char path[200];
+    aa_parse(&m, model);
+    int n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    if (n > NBTE_DECK_ROWS_MAX) n = NBTE_DECK_ROWS_MAX;
+    for (int r = 0; r < n; r++) {
+        out[r].kind = rows[r].kind == AA_ROW_TAP ? 't' : rows[r].kind == AA_ROW_BUTTON ? 'b' : 'i';
+        out[r].arg = rows[r].arg;
+        out[r].image = rows[r].image;
+        snprintf(out[r].text, sizeof out[r].text, "%s", rows[r].text);
+    }
+    int len = nbte_deck_rows_format(out, n, aa_ctl_level(&g_aa), aa_native_focus(&m, rows, n), text, sizeof text);
+    pathf(path, sizeof path, g_state, "aa_rows");
+    write_atomic(path, text, (size_t)len, 0644);
+}
+
 /* every loop turn: the ring file, the job, the renderer process, the model file when it changed */
 static void aa_tick(void) {
     static char last[16384], model[16384];
@@ -2453,10 +2523,17 @@ static void aa_tick(void) {
 #else
     if (g_aa_pid > 0 && waitpid(g_aa_pid, 0, WNOHANG) == g_aa_pid) g_aa_pid = 0;
 #endif
+    aa_home_keep();
+    static long next_live;
+    if (g_aa.open && now >= next_live) {
+        aa_home_live();
+        next_live = now + 3;
+    }
     int n = aa_ctl_model(&g_aa, model, sizeof model);
     if (strcmp(model, last)) {
         write_atomic(g_aa_model, model, (size_t)n < sizeof model ? (size_t)n : sizeof model - 1, 0644);
         memcpy(last, model, sizeof last);
+        if (g_aa.open && g_aa_native_open) aa_write_rows(model);
         if (g_aa.restart == 2) {                     /* the screen shows "Restarting" first; normally we end here */
             if (restart_now() != 0) {
                 g_aa.restart = 1;
@@ -2571,10 +2648,25 @@ static void aa_tap_orphan(void) {
     g_aa_orphan_ms = now_ms();
 }
 
-/* "aa open [apps[:APP]] | close | back | press" from the Deck screen and the Apps screen */
+/* "aa open [apps[:APP| @N]|home] [native] | close | back | press" from the Deck screen and the Apps screen; "native"
+ * comes from a plugin that shows the window in its own HMI lists: no renderer for this opening, the list layout,
+ * the rows in aa_rows. The word goes before the command is handled, so every opening has a native form. */
 static void aa_command(const char *cmd) {
     long now = mono_s();
-    char before[48], tap[32];
+    char before[48], tap[32], open[64];
+    if (!strncmp(cmd, "open", 4)) {
+        const char *native = strstr(cmd, "native");
+        g_aa_native_open = native != 0;
+        g_aa.list_layout = g_aa_list_layout || g_aa_native_open;
+        if (native) {                                /* "open native", "open apps native @3" -> "open", "open apps @3" */
+            size_t head = (size_t)(native - cmd);
+            while (head > 4 && cmd[head - 1] == ' ') head--;
+            const char *tail = native + 6;
+            while (*tail == ' ') tail++;
+            snprintf(open, sizeof open, "%.*s%s%s", (int)head, cmd, *tail ? " " : "", tail);
+            cmd = open;
+        }
+    }
     snprintf(before, sizeof before, "%s", g_aa.want);
     int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9) || !strncmp(cmd, "open home", 9);
     if (!opening) aa_ring_step(now);                 /* the last notches first: a quick turn + press hits the right tile */
@@ -2585,6 +2677,7 @@ static void aa_command(const char *cmd) {
         else if (now_ms() - g_aa_orphan_ms < 1500) return;   /* the HMI's late press for a touch already done */
     }
     if (opening) { aa_lang_load(); aa_local_scan(); }   /* both: the store shows what is installed from the unit too */
+    if (!strncmp(cmd, "open home", 9)) aa_home_open();
     if (opening) {
         g_aa_ring = -1;
         if (!g_aa_job[0]) { g_aa.error[0] = 0; g_aa.status[0] = 0; g_aa.progress = -1; }
@@ -2595,7 +2688,14 @@ static void aa_command(const char *cmd) {
             g_cl.fails = 0;
         }
     }
+    int card_before = g_aa.card, sel_before = g_aa.sel;
     aa_ctl_command(&g_aa, cmd, now);
+    /* another app's card: the last action's words ("Installed X. Restart ...") belong to X, not to this one */
+    if (g_aa.card == AA_CARD_APP && (card_before != AA_CARD_APP || sel_before != g_aa.sel) && !g_aa_job[0]) {
+        g_aa.status[0] = 0;
+        g_aa.error[0] = 0;
+        g_aa.progress = -1;
+    }
     if (!strncmp(g_aa.want, "install ", 8) && strcmp(before, g_aa.want) && valid_app_name(g_aa.want + 8)) {
         snprintf(g_aa_job, sizeof g_aa_job, "%s", g_aa.want + 8);
         snprintf(g_aa_community, sizeof g_aa_community, "%s", aa_ctl_community(g_aa_job) ? g_aa_job : "");
@@ -2728,7 +2828,9 @@ static void conf_load(const char *path) {
             else if (!strcmp(k, "aa_model") && v[0] == '/') snprintf(g_aa_model, sizeof g_aa_model, "%s", v);
             else if (!strcmp(k, "aa_renderer") && v[0]) snprintf(g_aa_renderer, sizeof g_aa_renderer, "%s", v);
             else if (!strcmp(k, "screen_lib") && v[0] == '/') snprintf(g_screen_lib, sizeof g_screen_lib, "%s", v);
-            else if (!strcmp(k, "addapps_view")) g_aa_list_layout = !strcmp(v, "list");
+            else if (!strcmp(k, "addapps_view")) {
+                g_aa_list_layout = !strcmp(v, "list");   /* native: read by the plugins, which open with "native" */
+            }
         }
         line = next;
     }

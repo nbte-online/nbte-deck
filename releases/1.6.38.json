@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.38",
+  "sha256": "70d8745f84640e0d8f59325df6d7c5103a2051d82a3894b733a147249f9f7fa2",
+  "bytes": 846800,
+  "files": 10,
+  "released": "2026-12-20",
+  "notes": [
+    "Pop-ups of other apps: an app or script writes one line with nbte notify, App Installer shows it once with an Open button (notify_popup=0 turns it off)."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "934ada20fe0291101601a6038819068f36c7dedd"
+}

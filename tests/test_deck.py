@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DECK = os.path.dirname(HERE)
@@ -26,6 +27,21 @@ sys.path.insert(0, os.path.join(DECK, "vendor"))   # vendor/deck_client.py -> in
 import deck_client as dc  # noqa: E402
 
 DAEMON = os.path.join(DECK, "build", "deck-host")
+
+
+class SettingsTest(unittest.TestCase):
+    def test_native_settings_screen(self):
+        xml = ET.parse(os.path.join(DECK, "res", "Deck.xml"))
+        self.assertEqual(len(xml.findall(".//hmiState[@id='740']")), 1)
+        states = xml.find("pluginApp/hmiStates")
+        main = states.find("hmiState[@id='650']/components")
+        buttons = {b.get("id") for b in main.findall("button")}
+        self.assertEqual(buttons, {"687", "681", "682", "679", "688", "715", "683", "745"})
+        settings = states.find("hmiState[@id='740']")
+        self.assertEqual(settings.get("parentId"), "650")
+        rows = settings.find("components/list")
+        self.assertEqual(rows.attrib, {"id": "741", "model": "742", "action": "743", "selectAction": "744"})
+        self.assertEqual(rows.find("properties/property[@id='6']").get("value"), "64,700")
 
 
 class Screen:
@@ -221,6 +237,14 @@ class DeckTest(unittest.TestCase):
         return link
 
     # ---- tests ----
+    def test_screen_device_count(self):
+        self.pair()
+        for _ in range(40):
+            if "devices=1" in self.screen.text().splitlines():
+                return
+            time.sleep(0.05)
+        self.fail("screen.txt did not report one paired device")
+
     def test_pair_refused_outside_window(self):
         rc, out = self.client("pair", "--name", "intruder")
         self.assertEqual(rc, 1)
@@ -430,7 +454,8 @@ class DeckTest(unittest.TestCase):
     def test_transfer_timers(self):
         exe = os.path.join(self.tmp, "timers")
         subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-D_DARWIN_C_SOURCE", "-Ivendor/nbte/c", "-Isrc",
-                        "tests/transfer_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/aa_lang.c", "src/ndk_crypto.c",
+                        "tests/transfer_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/aa_lang.c", "src/aa_model.c",
+                        "src/ndk_crypto.c",
                         "vendor/netlink/nl_core.c", "-o", exe], cwd=DECK, check=True)
         subprocess.run([exe], cwd=self.tmp, check=True)
 
@@ -443,7 +468,7 @@ class DeckTest(unittest.TestCase):
         end = time.time() + 5
         while "Receiving: 3%" not in self.screen.text() and time.time() < end:
             time.sleep(0.05)
-        transfer = int(self.screen.text().split("transfer=")[1])
+        transfer = int(self.screen.text().split("transfer=", 1)[1].splitlines()[0])
         self.screen.cmd("cancel %d" % (transfer + 1))
         end = time.time() + 5
         while os.path.exists(os.path.join(self.state, "cmd")) and time.time() < end:
@@ -676,7 +701,8 @@ class DeckTest(unittest.TestCase):
     def _nbtf_launchers(self, root):
         """fake NBT Manager launchers (shell): bootstrap installs the provisioning one into root/manager"""
         prov = ("#!/bin/sh\n[ \"$1\" = --provision-app ] || exit 2\ncat > %s/provision.stdin\n"
-                "echo \"$@\" > %s/provision.args\nmkdir -p %s/apps/$2 %s/state/$2\necho version=1.0.1 > %s/state/$2/installed\n"
+                "echo \"$@\" > %s/provision.args\nmkdir -p %s/apps/$2 %s/state/$2\n"
+                "echo version=1.0.1 > %s/state/$2/installed\n"
                 "echo PROVISIONED\n" % (self.tmp, self.tmp, root, root, root))
         with open(os.path.join(self.tmp, "prov.sh"), "w") as f:
             f.write(prov)
@@ -799,6 +825,10 @@ class AddAppsScreen(unittest.TestCase):
 
     MODEL = ("account\towner\napp\tDeck\tApp Installer\tapps\t1.6.0\t1.6.0\napp\tWeather\tWeather\tforecast\t-\t0.4.1\n"
              "app\tzeta\tZeta\tsomeone else's\t1.0\t1.1\nview\tlist\nsel\t1\nbutton\t0\nprogress\t-1\nrestart\t1\n")
+
+    def setUp(self):
+        if not os.path.exists(os.path.join(DECK, "build", "addapps_preview")):
+            self.skipTest("build first: ./build.sh")
 
     def draw(self, model):
         """the PNG bytes of one model"""

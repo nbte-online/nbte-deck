@@ -23,84 +23,6 @@
 
 static int U(const NbteCanvas *c, int v) { return v * c->h / 540; }
 
-/* ---- model ---- */
-
-static const char *field(const char *p, char *out, int cap) {   /* copies up to TAB / newline, returns past it */
-    int n = 0;
-    while (*p && *p != '\t' && *p != '\n') { if (n < cap - 1) out[n++] = *p; p++; }
-    out[n] = 0;
-    return *p == '\t' ? p + 1 : p;
-}
-
-static int to_int(const char *s) {
-    int neg = *s == '-', v = 0;
-    if (neg) s++;
-    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
-    return neg ? -v : v;
-}
-
-void aa_parse(AaModel *m, const char *text) {
-    memset(m, 0, sizeof *m);
-    m->progress = -1;
-    char key[16], val[24];
-    for (const char *p = text; *p;) {
-        p = field(p, key, sizeof key);
-        if (!strcmp(key, "app") && m->napps < AA_MAX_APPS) {
-            AaApp *a = &m->apps[m->napps++];
-            p = field(p, a->id, sizeof a->id);
-            p = field(p, a->name, sizeof a->name);
-            p = field(p, a->summary, sizeof a->summary);
-            p = field(p, a->installed, sizeof a->installed);
-            p = field(p, a->latest, sizeof a->latest);
-            p = field(p, val, sizeof val);
-            a->good = to_int(val);
-            p = field(p, val, sizeof val);
-            a->bad = to_int(val);
-            p = field(p, val, sizeof val);
-            if (val[0] >= '1' && val[0] <= '9' && (!val[1] || (val[1] >= '0' && val[1] <= '9' && !val[2])))
-                a->attention = to_int(val);
-            if (a->attention) p = field(p, a->reason, sizeof a->reason);
-        } else if (!strcmp(key, "tabs")) {
-            for (m->ntabs = 0; m->ntabs < AA_MAX_TABS && *p && *p != '\n'; m->ntabs++)
-                p = field(p, m->tabs[m->ntabs], sizeof m->tabs[0]);
-        } else if (!strcmp(key, "buttons")) {
-            for (m->nbuttons = 0; m->nbuttons < AA_MAX_BUTTONS && *p && *p != '\n'; m->nbuttons++)
-                p = field(p, m->buttons[m->nbuttons], sizeof m->buttons[0]);
-        } else if (!strcmp(key, "account")) p = field(p, m->account, sizeof m->account);
-        else if (!strcmp(key, "link")) p = field(p, m->link, sizeof m->link);
-        else if (!strcmp(key, "status")) p = field(p, m->status, sizeof m->status);
-        else if (!strcmp(key, "note")) p = field(p, m->note, sizeof m->note);
-        else if (!strcmp(key, "error")) p = field(p, m->error, sizeof m->error);
-        else if (!strcmp(key, "code")) {
-            p = field(p, m->code, sizeof m->code);
-            p = field(p, val, sizeof val);
-            m->code_s = to_int(val);
-        }
-        else {
-            p = field(p, val, sizeof val);
-            if (!strcmp(key, "view")) m->card = !strcmp(val, "card") ? 1 : !strcmp(val, "connect") ? 2 : 0;
-            else if (!strcmp(key, "layout")) m->list = !strcmp(val, "list");
-            else if (!strcmp(key, "sel")) m->sel = to_int(val);
-            else if (!strcmp(key, "button")) m->button = to_int(val);
-            else if (!strcmp(key, "progress")) m->progress = to_int(val);
-            else if (!strcmp(key, "restart")) m->restart = to_int(val);
-            else if (!strcmp(key, "mode")) m->apps_mode = !strcmp(val, "apps") ? 1 : !strcmp(val, "home") ? 2 : 0;
-            else if (!strcmp(key, "tab")) m->tab = to_int(val);
-        }
-        while (*p && *p != '\n') p++;
-        if (*p) p++;
-    }
-    if (m->sel < -m->ntabs) m->sel = -m->ntabs;
-    if (m->tab < 0 || m->tab >= m->ntabs) m->tab = 0;
-    int rows = 1 + m->napps + (m->restart ? 1 : 0);
-    if (m->sel >= rows) m->sel = rows ? rows - 1 : 0;
-}
-
-int aa_state(const AaApp *a) {
-    if (!a->installed[0] || !strcmp(a->installed, "-")) return AA_NOT_INSTALLED;
-    return aa_version_newer(a->latest, a->installed) ? AA_UPDATE : AA_INSTALLED;
-}
-
 int aa_rows_visible(int height) { return (height - height * 150 / 540) / (height * 76 / 540); }
 
 /* ---- drawing helpers ---- */
@@ -190,7 +112,6 @@ static void glyph(NbteCanvas *c, int x, int y, int s, const int16_t *g);
 static const AaIcon *icon_of(const char *id);
 
 /* the store once paired: Settings is not a tile but the round gear after the tabs, still row 0 for the knob */
-static int lead_up(const AaModel *m) { return !m->apps_mode && m->ntabs > 0; }
 
 /* the store's tabs in the header: fixed places, so a touch finds them without the font (aa_hit) */
 static void tab_rect(const NbteCanvas *c, int i, int *x, int *y, int *w, int *h) {
@@ -210,7 +131,7 @@ static void tabs(NbteCanvas *c, NbteFont *f, const AaModel *m) {
              shown || focused ? NBTE_RGB(255, 255, 255) : C_MUTED);
         if (shown) nbte_fill_round_rect(c, x + w / 4, y + h - U(c, 4), w / 2, U(c, 3), U(c, 1), C_BLUE);
     }
-    if (!lead_up(m)) return;
+    if (!aa_lead_up(m)) return;
     int x, y, w, h, focused = m->sel == 0;
     tab_rect(c, m->ntabs, &x, &y, &w, &h);
     int r = h / 2, cx = x + r, cy = y + r;
@@ -245,11 +166,6 @@ static void header(NbteCanvas *c, NbteFont *f, const AaModel *m, const char *tit
     }
 }
 
-/* An update alone keeps its blue arrow. */
-int aa_badge_count(const AaApp *a) {
-    return a->attention ? a->attention + (aa_state(a) == AA_UPDATE) : 0;
-}
-
 static void apps_label(const AaApp *a, char *out, int cap, NbteColor *col) {
     int count = aa_badge_count(a);
     if (count) {
@@ -275,26 +191,9 @@ static void state_label(const AaApp *a, char *out, int cap, NbteColor *col) {
     *col = st == AA_UPDATE ? C_LINK : st == AA_INSTALLED ? C_OK : C_MUTED;
 }
 
-/* the first tile: Connect when the site says the car has no account, else Settings (the App Installer's own screen) */
-static int connect_lead(const AaModel *m) { return !m->apps_mode && !m->account[0] && !m->link[0]; }
-static const char *lead_name(const AaModel *m) {
-    return m->apps_mode ? "App Installer" : connect_lead(m) ? "Connect" : "Settings";
-}
-static const char *lead_note(const AaModel *m) {
-    return m->apps_mode ? "New apps and updates" : connect_lead(m) ? "Link this car to nbte.online" : "Pairing, devices, status";
-}
-static const char *title_of(const AaModel *m) { return m->apps_mode == 2 ? "Home" : m->apps_mode ? "Apps" : "Add apps"; }
-static const char *empty_text(const AaModel *m) {
-    if (m->apps_mode) return "No apps installed yet";
-    if (m->ntabs && m->tab == 1) return "No community apps for this car yet";
-    if (connect_lead(m)) return "Connect this car to your nbte.online account first";
-    return !strcmp(m->link, "offline") ? "No internet: the apps come from your nbte.online account"
-                                       : "Loading the catalog...";
-}
-
 static void lead_row(NbteCanvas *c, NbteFont *f, const AaModel *m, int y, int sel) {
-    text(c, f, U(c, 36), y + U(c, 32), lead_name(m), 27, sel ? NBTE_RGB(255, 255, 255) : C_LINK);
-    text(c, f, U(c, 36), y + U(c, 60), lead_note(m), 19, C_MUTED);
+    text(c, f, U(c, 36), y + U(c, 32), aa_lead_name(m), 27, sel ? NBTE_RGB(255, 255, 255) : C_LINK);
+    text(c, f, U(c, 36), y + U(c, 60), aa_lead_note(m), 19, C_MUTED);
 }
 
 /* the last row once something was installed here: one restart for all of them */
@@ -318,8 +217,8 @@ static void scrollbar(NbteCanvas *c, int y0, int y1, int first, int shown, int t
 }
 
 static void list_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
-    header(c, f, m, title_of(m));
-    int top = U(c, 96), rh = U(c, 76), rows = aa_rows_visible(c->h), first = 0, skip = lead_up(m);   /* aa_hit too */
+    header(c, f, m, aa_title(m));
+    int top = U(c, 96), rh = U(c, 76), rows = aa_rows_visible(c->h), first = 0, skip = aa_lead_up(m);   /* aa_hit too */
     if (m->sel - skip >= rows) first = m->sel - skip - rows + 1;
     first += skip;
     int total = 1 + m->napps + (m->restart ? 1 : 0);
@@ -339,7 +238,7 @@ static void list_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
         text(c, f, c->w - U(c, 36) - sw, y + U(c, 44), st, 22, sc);
         nbte_fill_rect(c, U(c, 36), y + rh - 1, c->w - U(c, 72), 1, NBTE_RGBA(74, 77, 82, 120));
     }
-    if (!m->napps && first == skip) text(c, f, U(c, 36), top + (skip ? 0 : rh) + U(c, 40), empty_text(m), 24, C_MUTED);
+    if (!m->napps && first == skip) text(c, f, U(c, 36), top + (skip ? 0 : rh) + U(c, 40), aa_empty_text(m), 24, C_MUTED);
     scrollbar(c, top, c->h - U(c, 16), first - skip, rows, total - skip);
 }
 
@@ -494,10 +393,10 @@ static void tile(NbteCanvas *c, NbteFont *f, const AaModel *m, int index, int x,
     char st[48];
     NbteColor sc;
     if (index == 0) {
-        const AaIcon *ic = icon_of(m->apps_mode ? "_store" : connect_lead(m) ? "_connect" : "_settings");
+        const AaIcon *ic = icon_of(aa_lead_icon(m));
         if (ic) { icon_box(c, ix, iy, s, rgb24(ic->c0), rgb24(ic->c1)); glyph(c, ix, iy, s, ic->glyph); }
-        name = lead_name(m), state = lead_note(m);
-        sc = connect_lead(m) ? C_LINK : C_MUTED;
+        name = aa_lead_name(m), state = aa_lead_note(m);
+        sc = aa_connect_lead(m) ? C_LINK : C_MUTED;
     } else if (index == m->napps + 1) {
         const AaIcon *ic = icon_of("_restart");
         if (ic) { icon_box(c, ix, iy, s, rgb24(ic->c0), rgb24(ic->c1)); glyph(c, ix, iy, s, ic->glyph); }
@@ -522,9 +421,9 @@ static void tile(NbteCanvas *c, NbteFont *f, const AaModel *m, int index, int x,
 }
 
 static void grid_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
-    header(c, f, m, title_of(m));
+    header(c, f, m, aa_title(m));
     int cols = aa_grid_cols(c->w, c->h), rows = aa_grid_rows(c->h), margin = U(c, 36), top = U(c, 96);
-    int skip = lead_up(m), tw = (c->w - 2 * margin) / cols, th = U(c, 216);
+    int skip = aa_lead_up(m), tw = (c->w - 2 * margin) / cols, th = U(c, 216);
     int total = 1 + m->napps + (m->restart ? 1 : 0) - skip, q = m->sel - skip;   /* aa_hit mirrors it */
     int first = q > 0 && q / cols >= rows ? q / cols - rows + 1 : 0, last_row = total ? (total - 1) / cols : 0;
     for (int r = 0; r < rows; r++)
@@ -534,7 +433,7 @@ static void grid_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
                                     tw - U(c, 16), th - U(c, 16));
         }
     int ex = skip ? margin + U(c, 8) : margin + tw + U(c, 24);
-    if (!m->napps && first == 0) text_fit(c, f, ex, top + U(c, 110), empty_text(m), 24, C_MUTED, c->w - ex - U(c, 48));
+    if (!m->napps && first == 0) text_fit(c, f, ex, top + U(c, 110), aa_empty_text(m), 24, C_MUTED, c->w - ex - U(c, 48));
     scrollbar(c, top + U(c, 6), c->h - U(c, 16), first, rows, last_row + 1);
 }
 
@@ -588,11 +487,9 @@ static void button_rect(const NbteCanvas *c, int k, int *x, int *y, int *w) {
     *x = U(c, 36) + k * U(c, 224), *y = c->h - U(c, 96), *w = U(c, 200);
 }
 
-static void card_buttons(NbteCanvas *c, NbteFont *f, const AaModel *m, const AaApp *a) {
-    static const char *const fallback[] = {"Install", "Back"};
-    int n = m->nbuttons, busy = m->progress >= 0 && m->progress < 100 && !m->error[0];
-    for (int k = 0; k < (n ? n : busy ? 1 : 2); k++) {
-        const char *label = n ? m->buttons[k] : busy ? "Back" : k ? "Back" : aa_state(a) == AA_UPDATE ? "Update" : fallback[0];
+static void card_buttons(NbteCanvas *c, NbteFont *f, const AaModel *m) {
+    for (int k = 0; k < aa_button_count(m); k++) {
+        const char *label = aa_button_label(m, k);
         int x, y, w;
         button_rect(c, k, &x, &y, &w);
         button(c, f, x, y, w, label, k == 0 && strcmp(label, "Back"), m->button == k);
@@ -601,7 +498,7 @@ static void card_buttons(NbteCanvas *c, NbteFont *f, const AaModel *m, const AaA
 
 static void card_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     const AaApp *a = &m->apps[m->sel - 1];
-    header(c, f, m, title_of(m));
+    header(c, f, m, aa_title(m));
     int x = U(c, 36), y = U(c, 140), s = U(c, 112), tx = x + s + U(c, 28);
     app_icon(c, f, x, U(c, 100), s, a);
     text_fit(c, f, tx, y, a->name, 40, NBTE_RGB(255, 255, 255), c->w * 9 / 20 - tx - U(c, 24));
@@ -614,7 +511,7 @@ static void card_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     paragraph(c, f, x, y + U(c, 112), c->w * 2 / 5, a->summary, 22, 3);
     if (a->reason[0]) text_fit(c, f, x, y + U(c, 214), a->reason, 22, C_WARN, c->w * 2 / 5);
     else if (m->note[0]) paragraph(c, f, x, y + U(c, 214), c->w * 2 / 5, m->note, 20, 3);
-    card_buttons(c, f, m, a);
+    card_buttons(c, f, m);
     if (m->status[0] || m->error[0]) job_box(c, f, m, c->w * 9 / 20, y - U(c, 30), c->w * 11 / 20 - U(c, 36));
 }
 
@@ -645,6 +542,14 @@ static void connect_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     button(c, f, bx, by, bw, "Back", 0, 1);
 }
 
+int aa_draw_icon_image(NbteCanvas *c, int x, int y, int s, int image) {
+    if (image < 1 || image > (int)(sizeof AA_ICONS / sizeof AA_ICONS[0])) return 0;
+    const AaIcon *ic = &AA_ICONS[image - 1];
+    icon_box(c, x, y, s, rgb24(ic->c0), rgb24(ic->c1));
+    glyph(c, x, y, s, ic->glyph);
+    return 1;
+}
+
 void aa_draw(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     background(c);
     if (m->card == 2) connect_view(c, f, m);
@@ -658,7 +563,7 @@ void aa_draw(NbteCanvas *c, NbteFont *f, const AaModel *m) {
 static int inside(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; }
 
 static int hit_tiles(const NbteCanvas *c, const AaModel *m, int x, int y, int *index) {
-    int skip = lead_up(m), total = 1 + m->napps + (m->restart ? 1 : 0) - skip, q = m->sel - skip;
+    int skip = aa_lead_up(m), total = 1 + m->napps + (m->restart ? 1 : 0) - skip, q = m->sel - skip;
     int margin = U(c, 36), top = U(c, 96);
     if (m->list) {                                    /* as list_view */
         int rh = U(c, 76), rows = aa_rows_visible(c->h), first = q >= rows ? q - rows + 1 : 0, r;
@@ -683,8 +588,7 @@ int aa_hit(const NbteCanvas *c, const AaModel *m, int x, int y, int *index) {
     *index = 0;
     if (inside(x, y, 0, 0, U(c, 280), U(c, 70))) return AA_HIT_BACK;
     if (m->card) {
-        int n = m->card == 2 ? 1 : m->nbuttons ? m->nbuttons : 2;
-        for (int k = 0; k < n; k++) {
+        for (int k = 0; k < aa_button_count(m); k++) {
             int bx, by, bw;
             button_rect(c, k, &bx, &by, &bw);
             if (inside(x, y, bx, by, bw, U(c, 52))) { *index = k; return AA_HIT_BUTTON; }
@@ -696,7 +600,7 @@ int aa_hit(const NbteCanvas *c, const AaModel *m, int x, int y, int *index) {
         tab_rect(c, i, &tx, &ty, &tw, &th);
         if (inside(x, y, tx, ty, tw, th)) { *index = i - m->ntabs; return AA_HIT_TILE; }
     }
-    if (lead_up(m)) {                                 /* the gear: Settings */
+    if (aa_lead_up(m)) {                                 /* the gear: Settings */
         int tx, ty, tw, th;
         tab_rect(c, m->ntabs, &tx, &ty, &tw, &th);
         if (inside(x, y, tx, ty, th, th)) { *index = 0; return AA_HIT_TILE; }

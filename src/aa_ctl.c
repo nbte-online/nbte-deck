@@ -9,7 +9,7 @@
 #include "aa_ctl.h"
 #include "aa_version.h"
 
-static const char *const TAB_NAMES[AA_TABS] = {"Official", "Community"};
+static const char *const TAB_NAMES[AA_TABS] = {"nbte.online apps", "Community apps"};
 
 /* the home screen's stock tiles: the HMI states a knob press on the stock main menu's tiles opens (ID6), then
  * the Apps manager */
@@ -214,12 +214,14 @@ int aa_ctl_headless(const AaCtl *a) {
 int aa_ctl_buttons(const AaCtl *a, int *out) {
     int n = 0;
     char id[33];
-    if (busy(a)) { out[0] = AA_BTN_BACK; return 1; }
+    /* the same buttons while a job runs (presses wait, press_card) and the Update slot after it: the native list keeps
+       its focus row over new rows, so a row must not turn into another action under it (Update into Remove) */
     if (!installed(a)) out[n++] = AA_BTN_INSTALL;
     else {                                           /* the same card in Apps and in the store */
         aa_ctl_field(a, a->sel - 1, 1, id, sizeof id);
         if (!aa_ctl_headless(a)) out[n++] = AA_BTN_OPEN;
         if (has_update(a)) out[n++] = AA_BTN_UPDATE;
+        else if (a->updated_sel == a->sel) out[n++] = AA_BTN_UPDATED;
         if (strcmp(id, "Deck") && strcmp(id, "Apps")) out[n++] = AA_BTN_REMOVE;   /* the manager and the installer stay */
     }
     out[n++] = AA_BTN_BACK;
@@ -355,6 +357,7 @@ static int back_home(AaCtl *a) {
 static void card_back(AaCtl *a) {
     a->card = 0;
     a->confirm = 0;
+    a->updated_sel = 0;
     if (a->from_apps == 2) { a->mode = back_mode(a); a->from_apps = 0; a->tab = 0; a->sel = a->apps_sel; }
 }
 
@@ -362,6 +365,8 @@ static void press_card(AaCtl *a, long now) {
     int b[4], k = aa_ctl_button(a);
     aa_ctl_buttons(a, b);
     if (a->card == AA_CARD_CONNECT || b[k] == AA_BTN_BACK) { card_back(a); return; }
+    if (busy(a) || b[k] == AA_BTN_UPDATED) return;   /* one job at a time; the slot of a done update does nothing */
+    if (b[k] == AA_BTN_UPDATE) a->updated_sel = a->sel;
     if (b[k] == AA_BTN_INSTALL || b[k] == AA_BTN_UPDATE) { press_install(a, now); a->confirm = 0; return; }
     aa_ctl_field(a, a->sel - 1, 1, a->target, sizeof a->target);
     if (b[k] == AA_BTN_OPEN) { a->action = AA_ACT_OPEN; a->open = 0; a->card = 0; return; }
@@ -389,6 +394,7 @@ static void ring(AaCtl *a, int step) {
 static void open_cmd(AaCtl *a, const char *arg) {
     a->open = 1;
     a->card = 0;
+    a->updated_sel = 0;
     a->from_apps = 0;
     a->from_home = 0;
     a->hm.edit = a->hm.card = 0;
@@ -446,7 +452,11 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now) {
         int sel = (int)strtol(cmd + 4, 0, 10);
         if (a->mode == AA_MODE_HOME) {
             if (a->hm.card || sel < 0 || sel >= aa_ctl_rows(a)) return;
-            if (a->hm.edit == AA_EDIT_MOVE) { aa_home_ring(&a->hm, &a->sel, sel - a->sel); return; }
+            if (a->hm.edit == AA_EDIT_MOVE) {         /* carried there and put down: one press, as a native row */
+                aa_home_ring(&a->hm, &a->sel, sel - a->sel);
+                a->hm.edit = AA_EDIT_ARRANGE;
+                return;
+            }
             a->sel = sel;
             press_home(a);
             return;
@@ -503,7 +513,7 @@ static int model_head(const AaCtl *a, char *out, size_t n) {
 }
 
 static int model_card(const AaCtl *a, char *out, size_t n) {
-    static const char *labels[] = {"Install", "Open", "Update", "Remove", "Back"};
+    static const char *labels[] = {"Install", "Open", "Update", "Remove", "Back", "Updated"};
     int b[4], nb = aa_ctl_buttons(a, b), k = snprintf(out, n, "buttons");
     for (int i = 0; i < nb && k < (int)n; i++) {
         const char *l = labels[b[i]];

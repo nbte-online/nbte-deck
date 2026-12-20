@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.39",
+  "sha256": "5179ea350929e8b3224697cb4ac47d25de0755ef75686a2aea3444dcce7fe0d9",
+  "bytes": 889572,
+  "files": 10,
+  "released": "2026-12-21",
+  "notes": [
+    "Native look: App Installer has its own icon in ConnectedDrive; a clearer Show: filter row (tap to switch, two-arrow icon); every action - Install, Update, Open, Remove, Back - has a coloured icon; native radio buttons for choices."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "c8ba07eebf1ba3f0f2dbbe5f5b65aece98c9c5de"
+}
