@@ -58,7 +58,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.39"
+#define DECK_VERSION "1.6.40"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"

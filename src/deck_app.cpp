@@ -53,7 +53,7 @@
 #include "nbte_tilestate.hpp"
 #include "nbte_config.h"
 
-#define DECK_APP_VERSION "1.6.39"
+#define DECK_APP_VERSION "1.6.40"
 
 namespace {
 

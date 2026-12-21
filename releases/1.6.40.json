@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.40",
+  "sha256": "11a4b762b856a3910755c64b76143cef7851f59e86d2dbda2dc11bbd800b7685",
+  "bytes": 889848,
+  "files": 10,
+  "released": "2026-12-21",
+  "notes": [
+    "Apps list shows only the app names; versions and installed state stay in App Installer"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "2015500c7f23aacd6e4f34e074b491d2584e8013"
+}

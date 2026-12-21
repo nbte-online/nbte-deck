@@ -206,10 +206,19 @@ static int utf8_chars(const char *text) {
 /* characters an app's row of the list shows whole (its icon takes the first column; ~36 clip at 1440x540) */
 enum { AA_LIST_FIT = 34 };
 
-/* An app's row: "Name  -  Update to 1.3.0". When that is too long (a long name, the Russian words), the short form
- * "Name - Update 1.3.0" (an installed app: the version alone), and the name cut with ".." if even that is too long. */
-static void app_line(const AaApp *a, char line[AA_ROW_TEXT]) {
+/* An app's row in the store: "Name  -  Update to 1.3.0". When that is too long (a long name, the Russian words), the
+ * short form "Name - Update 1.3.0" (an installed app: the version alone), and the name cut with ".." if even that is
+ * too long. In Apps (name_only) the name alone: the row is there to open the app (2026-12-21, owner: the version and
+ * installed or not are App Installer's). */
+static void app_line(const AaApp *a, int name_only, char line[AA_ROW_TEXT]) {
     int st = aa_state(a);
+    if (name_only) {
+        snprintf(line, AA_ROW_TEXT, "%s", a->name);
+        if (utf8_chars(line) <= AA_LIST_FIT) return;
+        int cut = utf8_prefix(a->name, AA_LIST_FIT - 2, AA_ROW_TEXT - 3);
+        snprintf(line, AA_ROW_TEXT, "%.*s..", cut, a->name);
+        return;
+    }
     const char *ver = st == AA_INSTALLED ? a->installed : a->latest;
     snprintf(line, AA_ROW_TEXT, "%s  -  %s%s", a->name, state_word(a), ver);
     if (utf8_chars(line) <= AA_LIST_FIT) return;
@@ -254,7 +263,7 @@ static int list_rows(const AaModel *m, AaRow *rows, int cap) {
     if (n) rows[n - 1].image = aa_icon_image(aa_lead_icon(m));
     for (int i = 0; i < m->napps; i++) {
         char line[AA_ROW_TEXT];
-        app_line(&m->apps[i], line);
+        app_line(&m->apps[i], m->apps_mode != 0, line);
         n = row_add(rows, n, cap, AA_ROW_TAP, i + 1, line, 0);
         if (n) rows[n - 1].image = aa_icon_image(m->apps[i].id);
     }

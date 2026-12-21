@@ -346,6 +346,18 @@ static void test_action_icons(void) {
     CHECK(ar[3].image == aa_icon_image("_back") && ar[3].image != aa_icon_image("_store"));
 }
 
+/* Apps (mode apps): a row is the name alone, no state, no version; a long name cut with ".." */
+static void test_apps_rows_name_only(void) {
+    AaModel apps;
+    aa_parse(&apps, "mode\tapps\nview\tlist\napp\tRC\tRaceChrono Display\tx\t1.2.0\t1.3.0\t0\t0\n"
+                    "app\tW\tWeather\tx\t0.5.0\t0.5.0\t0\t0\n"
+                    "app\tLong\tA very long application name here, longer still\tx\t1.0\t1.0\t0\t0\n");
+    AaRow ar[8];
+    int an = aa_native_rows(&apps, ar, 8);
+    CHECK(an == 4 && !strcmp(ar[1].text, "RaceChrono Display") && !strcmp(ar[2].text, "Weather"));
+    CHECK(!strcmp(ar[3].text, "A very long application name her.."));
+}
+
 /* addapps_view=native: the model as rows of the HMI's lists, and what a press on each sends */
 static void test_native_rows(void) {
     static AaModel m;
@@ -431,6 +443,7 @@ static void test_deck_rows(void) {
 int main(void) {
     static AaCtl a;
     test_native_rows();
+    test_apps_rows_name_only();
     test_action_icons();
     test_deck_rows();
     test_versions();
