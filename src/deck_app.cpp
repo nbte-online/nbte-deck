@@ -55,8 +55,9 @@
 #include "nbte_tilestate.hpp"
 #include "nbte_config.h"
 #include "nbte_controller.hpp"
+#include "nbte_vehicle_cds.hpp"
 
-#define DECK_APP_VERSION "1.6.42"
+#define DECK_APP_VERSION "1.6.43"
 
 namespace {
 
@@ -274,6 +275,8 @@ void watchRun(void*) {
         }
     }
     notifyScan(app);
+    nbte::vehicle::subscribe(app);                   // once; the first run is a watch period after onInit
+    nbte::vehicle::refresh();
     app->post(reinterpret_cast<bmw::Runnable*>(&g_watch), kWatchMs);
 }
 
@@ -2157,6 +2160,7 @@ void appOnError(bmw::PluginApp*, unsigned code, const bmw::BasicString<char>& te
 
 void appOnFinalize(bmw::PluginApp* self) {
     alog("onFinalize");
+    nbte::vehicle::unsubscribe(self);
     g_live = 0;
     g_queueRows = 99;                            // a hot reload keeps statics but the new screen shows every row
     g_shown[0] = 0;

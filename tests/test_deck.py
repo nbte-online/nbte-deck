@@ -373,6 +373,22 @@ class DeckTest(unittest.TestCase):
         self.assertIn("app Apps 0.2.0 backups=0", out)
         self.assertIn("app StockPlugin", out)                       # the rest still listed while there is room
 
+    def test_info_has_fresh_fuel_and_mileage_only(self):
+        shared = os.path.join(os.path.dirname(self.state), "nbte")
+        os.makedirs(shared)
+        path = os.path.join(shared, "vehicle")
+
+        def publish(age):
+            with open(path, "w") as f:
+                f.write("v=1 seq=3 t=%d fuel=46 range=542 odometer=-1\n" % (time.time() - age))
+        self.pair()
+        publish(10)
+        out = self.client("info")[1]
+        self.assertIn("fuel 46\nrange 542\n", out)
+        self.assertNotIn("odometer", out)                           # the car never sent it
+        publish(600)
+        self.assertNotIn("fuel", self.client("info")[1])
+
     def test_pairing_hides_the_web_code_status(self):
         self.screen.cmd("pair")
         time.sleep(0.4)

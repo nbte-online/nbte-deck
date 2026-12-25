@@ -45,6 +45,9 @@ within five seconds. Pair new device is also on the main screen.
 - BACK on the home screen can open Running too. The stock HMI goes to the previous screen with BACK; only when there
   is none, and the key would do nothing, Running opens. It is off by default. To turn it on, run
   `echo on > /var/opt/nbtdeck/home-back.txt` on the unit and restart iDrive; delete the file to turn it off.
+- When the owner opens the car on nbte.online, or a paired device asks for its status, the answer has the fuel, the
+  range and the mileage too (1.6.43), if the car sent them in the last three minutes. Fuel and range are checked in the
+  emulator, the mileage not yet.
 - For local pairing compare the six digits on the device and in iDrive.
   Press Approve if they match. Deny rejects the request.
 - For a queue, check the selected items before pressing Approve.

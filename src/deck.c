@@ -56,10 +56,11 @@
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
 #include "aa_model.h"                   /* its rows for the HMI's own lists (addapps_view=native) */
 #include "nbte_deck_rows.h"
+#include "nbte_vehicle.h"                /* fuel, range, mileage: published by the Deck plugin */
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.42"
+#define DECK_VERSION "1.6.43"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -1140,10 +1141,28 @@ static void handle_pair_poll(const Pkt *p, const uint8_t *raw, unsigned n) {
     respond_text(p, st, st == NDK_OK ? "paired" : st == NDK_PENDING ? "waiting for Approve" : "denied", g_pair.key, g_pair.hpub, 0);
 }
 
+/* "fuel 46" / "range 542" / "odometer 123456" for the owner's page: only what the car sent within the last 3 minutes.
+   No time goes along (the unit's clock may be wrong): the website stamps the answer itself. */
+static size_t vehicle_info(char *out, size_t cap) {
+    struct nbte_vehicle v;
+    char path[200];
+    size_t n = 0;
+    snprintf(path, sizeof path, "%s", g_state);              /* the state dir's sibling, /dev/shmem/nbte/vehicle */
+    char *slash = strrchr(path, '/');
+    if (!slash) return 0;
+    snprintf(slash, sizeof path - (size_t)(slash - path), "/nbte/vehicle");
+    if (!nbte_vehicle_read_from(path, 180, &v)) return 0;
+    if (v.fuel >= 0) n += (size_t)snprintf(out + n, cap - n, "fuel %ld\n", v.fuel);
+    if (v.range >= 0) n += (size_t)snprintf(out + n, cap - n, "range %ld\n", v.range);
+    if (v.odometer >= 0) n += (size_t)snprintf(out + n, cap - n, "odometer %ld\n", v.odometer);
+    return n;
+}
+
 static void info_text(char *out, size_t cap) {
     size_t n = (size_t)snprintf(out, cap, "deck %s\n", DECK_VERSION);
     if (cloud_online()) n += (size_t)snprintf(out + n, cap - n, "feature internet\n");   /* nbtapp.ini requires= */
     n += (size_t)snprintf(out + n, cap - n, "can restart\ncan nbtf\ncan queue\ncan catalog\n");   /* RESTART, NDKNBT1, QUEUE, CATALOG */
+    n += vehicle_info(out + n, cap - n);
     n += nbtf_info(out + n, cap - n);
     /* The reply is one packet (NDK_MAX_PAYLOAD) and the folder may hold many stock plugins besides ours: apps with
      * an nbtapp.ini (ours, what the website's requires= checks) go first, the rest after them while there is room */

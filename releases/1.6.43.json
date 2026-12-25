@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.43",
+  "sha256": "af788c412a7745ac3e89fef10f682d715c0c704bb14f9bb208b4e784b0a30f63",
+  "bytes": 987299,
+  "files": 15,
+  "released": "2026-12-25",
+  "notes": [
+    "The owner's page on nbte.online shows fuel, range and mileage of the car with the time they came. Fuel and range are checked in the emulator, mileage not yet."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "f452a3a077ec7ddf866b7ed0a9ef02a26ada7f0f"
+}
