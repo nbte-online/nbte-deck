@@ -61,6 +61,9 @@ KNOWN_KEYS = ("name", "version", "author", "about", "preview", "marker", "colour
 VARIANT_KEYS = ("about", "preview", "marker", "colours", "pictures", "blink")
 # A theme sits on a nearly full read-only partition next to the stock files, so its pictures stay small.
 MAX_PICTURE_BYTES = 256 * 1024
+# Both go into the tab-separated files of the head unit as they are.
+COLOUR_NAME = re.compile(r"[A-Za-z0-9_./-]{1,64}\Z")
+PICTURE_NAME = re.compile(r"[A-Za-z0-9_./ -]{1,96}\Z")
 # The scene files whose warm colours are the marker colour; apps/themes/src/themes.c has the same list.
 MARKER_SCENES = tuple("widgetasset/%s/scene.pbx" % name for name in (
     "cursor/Cursor", "cursor/CursorBG", "pad", "controller", "progressbar_volume_asset", "progressbar_player_asset",
@@ -243,6 +246,8 @@ def _picture_problems(folder, role, name):
         return ["unknown role %s (see: nbte theme roles)" % role]
     if not isinstance(name, str):
         return ["%s: the picture must be a file name or a colour" % role]
+    if not is_tint(name) and not PICTURE_NAME.match(name):
+        return ["%s: %r: only Latin letters, digits, space and . _ - in a file name" % (role, name)]
     if is_tint(name):
         if ROLES[role].shader or ROLES[role].mesh:
             return ["%s: only a file, the unit's own picture cannot be tinted" % role]
@@ -254,12 +259,15 @@ def _picture_problems(folder, role, name):
     try:
         with open(picture_path(folder, name), "rb") as handle:
             data = handle.read()
-        width, height, mode, _ = png.decode(data)
-    except (OSError, ValueError) as error:
+        size, want = png.size(data), ROLES[role]
+        if size != want.size:                       # not unpacked: a picture of any size may come from outside
+            return ["%s: %s is %dx%d, want %dx%d" % ((role, name) + size + want.size)]
+        mode = png.decode(data)[2]
+    except OSError:                                 # without the path of the server the theme was sent to
+        return ["%s: there is no file %s" % (role, name)]
+    except ValueError as error:
         return ["%s: %s" % (role, error)]
-    problems, want = [], ROLES[role]
-    if (width, height) != want.size:
-        problems.append("%s: %s is %dx%d, want %dx%d" % ((role, name, width, height) + want.size))
+    problems = []
     if want.alpha and mode not in ("rgba", "graya"):
         problems.append("%s: %s has no transparency" % (role, name))
     if len(data) > want.limit:
@@ -280,6 +288,8 @@ def _layer_problems(folder, layer, known_keys):
     if "marker" in layer:
         colours["marker"] = layer["marker"]
     for name, text in colours.items():
+        if not COLOUR_NAME.match(name):
+            problems.append("%r cannot be a colour name" % name)
         try:
             theme.parse_colour(str(text))
         except ValueError as error:
@@ -288,7 +298,9 @@ def _layer_problems(folder, layer, known_keys):
         problems += _picture_problems(folder, role, name)
     if "preview" in layer:
         try:
-            if not os.path.isfile(picture_path(folder, str(layer["preview"]))):
+            if not PICTURE_NAME.match(str(layer["preview"])):
+                problems.append("preview: %r is not a plain file name" % layer["preview"])
+            elif not os.path.isfile(picture_path(folder, str(layer["preview"]))):
                 problems.append("no preview file %s" % layer["preview"])
         except ThemeError as error:
             problems.append(str(error))
@@ -352,8 +364,16 @@ def check(package, folder):
 
 
 def stored(role, data):
-    """The PNG as the head unit has to keep it, so that the screen shows what the theme's picture shows."""
+    """The PNG as the head unit has to keep it, so that the screen shows what the theme's picture shows. A background
+    from a program that always writes transparency (a browser does) loses it: the stock files have none."""
     gain = ROLES[role].gain
+    if ROLES[role].alpha is False:
+        width, height, mode, pixels = png.decode(data)
+        if mode == "rgba":
+            solid = bytearray(width * height * 3)
+            for channel in range(3):
+                solid[channel::3] = pixels[channel::4]
+            data = png.encode(width, height, bytes(solid), "rgb")
     if gain == 1.0:
         return data
     width, height, mode, pixels = png.decode(data)
@@ -469,9 +489,8 @@ def _add(files, name, data):
         raise ThemeError("two files would be called %s" % name)
 
 
-def write_flat(package, folder, out):
-    """Writes every variant of a checked theme and its pictures into OUT; returns the names of the files."""
-    os.makedirs(out, exist_ok=True)
+def flat_files(package, folder):
+    """{name: bytes} of the flat form of a checked theme: every variant, its previews and the tar of the pictures."""
     layers = [(BASE_VARIANT, None, package)]
     layers += [(slug(name), name, layer) for name, layer in (package.get("variants") or {}).items()]
     files, pictures = {}, {}
@@ -489,6 +508,13 @@ def write_flat(package, folder, out):
                 _add(files, flat_name(package, layer["preview"]), handle.read())
     if pictures:
         files[flat_name(package, PACK_FILE)] = pack_pictures(pictures)
+    return files
+
+
+def write_flat(package, folder, out):
+    """Writes the flat form of a checked theme into OUT; returns the names of the files."""
+    os.makedirs(out, exist_ok=True)
+    files = flat_files(package, folder)
     for name, data in files.items():
         with open(os.path.join(out, name), "wb") as handle:
             handle.write(data)

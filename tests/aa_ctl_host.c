@@ -282,6 +282,7 @@ static void test_headless_card(AaCtl *a) {
     CHECK(a->action == AA_ACT_OPEN && !strcmp(a->target, "Weather"));
     a->action = AA_ACT_NONE;
     aa_ctl_command(a, "close", 0);
+    CHECK(aa_ctl_hidden_in_apps("Theme_amber") && !aa_ctl_hidden_in_apps("Themes"));  /* the Themes app shows it */
 }
 
 /* the head unit in Russian (owner 2026-12-18: always English): words, formats, the app's own summary_ru */

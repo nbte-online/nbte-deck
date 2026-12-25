@@ -57,7 +57,7 @@
 #include "nbte_controller.hpp"
 #include "nbte_vehicle_cds.hpp"
 
-#define DECK_APP_VERSION "1.6.43"
+#define DECK_APP_VERSION "1.6.44"
 
 namespace {
 

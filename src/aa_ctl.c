@@ -68,8 +68,11 @@ static const char *local_line(const AaCtl *a, const char *id) {
     return 0;
 }
 
-/* Apps itself (its own list opening it loops) and App Installer (the list's first tile): never a row of Apps */
-int aa_ctl_hidden_in_apps(const char *id) { return !strcmp(id, "Apps") || !strcmp(id, "Deck"); }
+/* Apps itself (its own list opening it loops) and App Installer (the list's first tile): never a row of Apps. Nor a
+ * theme's own package (Theme_<name>): it has no screen, the Themes app shows it; App Installer can remove it. */
+int aa_ctl_hidden_in_apps(const char *id) {
+    return !strcmp(id, "Apps") || !strcmp(id, "Deck") || !strncmp(id, "Theme_", 6);
+}
 
 /* start of the row-th shown "app" line, 0 when none. Apps: only the installed apps (2026-12-18, owner: apps not
  * on the unit belong to App Installer's store); the store: the shown tab's. */

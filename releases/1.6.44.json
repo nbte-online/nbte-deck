@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.44",
+  "sha256": "37ce1cdfbd1129f08dcd217f918b53a7da0b24cc694c0151e2887dc3b3d47ac1",
+  "bytes": 988411,
+  "files": 15,
+  "released": "2026-12-25",
+  "notes": [
+    "Theme packages stay out of the Apps list; they are shown in the Themes app and in App Installer."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "b8225941745f4d40449346529fc89b041c41bc25"
+}
