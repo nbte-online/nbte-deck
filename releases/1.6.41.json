@@ -1,0 +1,16 @@
+{
+  "name": "Deck",
+  "version": "1.6.41",
+  "sha256": "f875510d38be6e9e3caff8ded6843668dc02cf92a4606b70e8b9fbd697c57594",
+  "bytes": 898095,
+  "files": 10,
+  "released": "2026-12-23",
+  "notes": [
+    "Keeps working after the head unit's network restarts",
+    "App icons in their true colours"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "f4bb7d1e583457bc7ce121856de95331c18b4309"
+}

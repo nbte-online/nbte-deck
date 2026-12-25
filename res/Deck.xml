@@ -17,6 +17,7 @@
       <raAction id="724" />
       <raAction id="750" />
       <raAction id="743" />
+      <raAction id="718" />
       <raAction id="744" />
       <hmiAction id="746" target="740" />
       <raAction id="728" />
@@ -323,6 +324,8 @@
       <!-- Add apps in iDrive's own lists (deck.conf addapps_view=native): the plugin follows the daemon's aa_nav -->
       <focusEvent id="730" target="720" />
       <focusEvent id="731" target="725" />
+      <!-- "Settings" on the store page with tiles (src/store_view.hpp) -->
+      <focusEvent id="719" target="740" />
       <focusEvent id="747" target="580" />
       <focusEvent id="748" target="670" />
       <focusEvent id="749" target="660" />
@@ -339,6 +342,7 @@
           <button id="679" action="610" model="2316" text="Cancel" />
           <button id="688" action="608" model="2317" text="Add apps" />
           <button id="715" action="716" model="2317" text="Add apps" />
+          <button id="717" action="718" model="2317" text="Add apps" />
           <button id="683" action="601" model="2318" text="Pair new device" />
           <button id="745" action="746" model="2326" text="Settings" />
           <label id="678" model="618" text="App Installer"><properties><property id="2" value="false"/></properties></label>

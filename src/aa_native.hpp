@@ -11,18 +11,27 @@
 // nbte_deck_list.hpp: included at the top of deck_app.cpp (this file sits in its anonymous namespace)
 
 const unsigned kOverlayButton = 688, kNativeButton = 715;
+const unsigned kTilesButton = 717; // the third variant of the same button, see store_view.hpp
 const unsigned kNativeList = 720, kNativeCard = 725, kNativeListModel = 722, kNativeCardModel = 727;
 const unsigned kActNativePress = 723, kActNativeSelect = 724, kActNativeCardPress = 728, kActNativeCardSelect = 729;
 const unsigned kEventNativeList = 730, kEventNativeCard = 731;
 
 // "aa open native": deck-qnx starts no renderer for this opening, whatever its own conf says
+bool openFromCard(const char* name);              // store_view.hpp, as the next two
+extern bool g_storeTiles;
+bool tilesCanOpen();
+
 nbte::DeckWindow g_aaNative = {"aa open native", {kNativeList, kNativeCard, 0},
-                               {kEventNativeList, kEventNativeCard, 0}, 2, 0, &goMain, 0, &logLine, true};
+                               {kEventNativeList, kEventNativeCard, 0}, 2, 0, &goMain, &openFromCard, &logLine, true};
 nbte::DeckList g_aaRows = {{kNativeListModel, kNativeCardModel, 0}};
+
+bool g_cardAsked;                                // the store page asked for a card: open it once the list is shown
 
 void showNativeButton(bmw::PluginApp* app) {
     setVisible(app, kOverlayButton, !g_native);
-    setVisible(app, kNativeButton, g_native);
+    const bool tiles = g_native && g_storeTiles && tilesCanOpen();
+    setVisible(app, kNativeButton, g_native && !tiles);
+    setVisible(app, kTilesButton, tiles);
 }
 
 void nativeRefresh(bmw::PluginApp* app) {
@@ -40,6 +49,10 @@ void nativeShown(unsigned level, const bmw::Parcel& p) {
     if (!g_live) return;
     nbte::deckListShown(g_aaRows, g_aaNative, g_live, level, on);
     if (on) startPolling(g_live);
+    if (on && level == 0 && g_cardAsked) {
+        g_cardAsked = false;
+        g_live->triggerEvent(kEventNativeCard);
+    }
 }
 
 bool onNativeShown(void*, const bmw::Parcel& p) { nativeShown(0, p); return true; }

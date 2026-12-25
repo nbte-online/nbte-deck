@@ -30,6 +30,21 @@ within five seconds. Pair new device is also on the main screen.
   Update, Open, Remove, Back, Restart iDrive) has an icon in the style of the app tiles. Open an app's card to see
   its actions.
   Installed apps have Update and Remove actions. Confirm removal with a second press.
+- Settings > App store view switches Add apps between the list and tiles (1.6.42). Tiles are a page with an icon, a
+  name and a status per app, shown by the Browser app; a press opens the same native card, which does the work. The
+  Options button on the page leads to Settings. Without Browser or its engine Add apps stays a list. The choice is
+  kept in `/var/opt/nbtdeck/store-view.txt`.
+- A new app can start without a restart: `hot_load=1` in `/var/opt/nbtdeck/deck.conf` (1.6.42, off by default). Deck
+  then asks the running HMI to load it, with its own message PluginLoad sent by `hudsend`, and the card offers Open at
+  once. Only an app this HMI has not loaded since the start is loaded so; an update, a removal, or a load that failed or
+  took over 20 s still ends with Restart iDrive. An app without a plugin library (a web app, Diag) never needs a
+  restart to be installed. Checked in the emulator on 2026-12-24 with one app; not yet on a car.
+- Running, the last row of Apps (1.6.42), lists the apps that have a process now, with their memory and CPU share,
+  and the free memory of the unit. Press an app twice to stop it (SIGTERM, then SIGKILL after 3 s). It starts again
+  when you open it, or with iDrive. App Installer cannot be stopped here, because it draws this list.
+- BACK on the home screen can open Running too. The stock HMI goes to the previous screen with BACK; only when there
+  is none, and the key would do nothing, Running opens. It is off by default. To turn it on, run
+  `echo on > /var/opt/nbtdeck/home-back.txt` on the unit and restart iDrive; delete the file to turn it off.
 - For local pairing compare the six digits on the device and in iDrive.
   Press Approve if they match. Deny rejects the request.
 - For a queue, check the selected items before pressing Approve.

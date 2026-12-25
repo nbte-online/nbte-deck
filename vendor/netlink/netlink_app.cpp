@@ -37,7 +37,7 @@ extern "C" {
 #include "nl_setup.h"
 }
 
-#define NL_APP_VERSION "0.5.1"
+#define NL_APP_VERSION "0.5.3"
 
 namespace {
 
@@ -456,6 +456,7 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
+    g_polling = false;                           // a hot reload keeps the statics, not the posted poll
     addAction(self, kActCheck, &onCheck);
     addAction(self, kPaths[0].action, &onPathEspUsb);
     addAction(self, kPaths[2].action, &onPathIphone);

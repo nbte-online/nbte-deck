@@ -6,6 +6,7 @@
 #include <string.h>
 #include "aa_ctl.h"
 #include "aa_lang.h"
+#include "aa_procs.h"
 #include "aa_ui.h"
 #include "aa_version.h"
 #include "nbte_deck_rows.h"
@@ -81,6 +82,31 @@ static void test_ring_and_install(AaCtl *a) {
     unsigned total = (unsigned)strlen(CATALOG);           /* the rest of the tests go on from the job running */
     CHECK(aa_ctl_catalog(a, 0, total, (const uint8_t *)CATALOG, total) == 1);
     a->progress = 0;
+}
+
+/* after an install its slot says Installed and does nothing: not Install again, not Remove under the focus */
+static void test_installed_slot(AaCtl *a) {
+    static const char cat[] = "account\towner\napp\tDiag\tDiag\tlogs\t-\t0.2.2\n";
+    static AaCtl kept;
+    kept = *a;
+    a->progress = -1;                                    /* the job of the tests before is over */
+    CHECK(aa_ctl_catalog(a, 0, (unsigned)strlen(cat), (const uint8_t *)cat, (unsigned)strlen(cat)) == 1);
+    aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\n");
+    aa_ctl_command(a, "open", 0);
+    aa_ctl_command(a, "tap 1", 0);
+    CHECK(has(a, "buttons\tInstall\tBack\n"));
+    aa_ctl_command(a, "press", 0);
+    CHECK(!strcmp(a->want, "install Diag") && has(a, "buttons\tInstall\tBack\n"));
+    a->progress = 100;
+    aa_ctl_local(a, "app\tDiag\tDiag\t-\t0.2.2\n");
+    CHECK(has(a, "buttons\tInstalled\tRemove\tBack\n"));
+    a->want[0] = 0;
+    aa_ctl_command(a, "press", 0);
+    CHECK(a->card && !a->action && !a->confirm && !a->want[0]);
+    aa_ctl_command(a, "back", 0);
+    aa_ctl_command(a, "tap 1", 0);
+    CHECK(has(a, "buttons\tOpen\tRemove\tBack\n"));
+    *a = kept;
 }
 
 static void test_settings_tile(AaCtl *a) {
@@ -206,6 +232,39 @@ static void test_apps_mode(AaCtl *a) {
 }
 
 /* a headless app (Diag): its tile shows its card here with deck-qnx's note, no Open; Back to its row */
+/* the store page with tiles: its JSON, a card from a tile, Back and Remove there */
+static void test_store_page(AaCtl *a) {
+    char out[4096];
+    aa_ctl_init(a);
+    snprintf(a->cat, sizeof a->cat, "%s\napp\tOdd\tSay \"hi\"\ta\\b\t-\t1.0", CATALOG);
+    aa_ctl_local(a, "app\tHeroSwap\tHero\t-\t1.0.0\n");
+    int len = aa_ctl_store_json(a, "ru", out, sizeof out);
+    CHECK(len == (int)strlen(out) && len > 0);
+    CHECK(strstr(out, "{\"paired\":true,\"known\":true,") == out && strstr(out, "\"language\":\"ru\""));
+    CHECK(!strstr(out, "owner"));                        /* the account's name stays on the unit */
+    CHECK(strstr(out, "\"installed\":\"1.0.0\",\"latest\":\"1.1.0\",\"update\":true,\"community\":false}"));
+    CHECK(strstr(out, "\"id\":\"RCDash\"") && strstr(out, "\"installed\":\"\",\"latest\":\"2.0.0\",\"update\":false"));
+    CHECK(strstr(out, "\"community\":true}"));
+    CHECK(strstr(out, "Say \\\"hi\\\"") && strstr(out, "a\\\\b"));
+    CHECK(aa_ctl_store_json(a, "ru", out, 100) == -1);
+
+    aa_ctl_command(a, "open store:HeroSwap", 0);
+    CHECK(a->open && a->card == AA_CARD_APP && aa_ctl_level(a) == 1 && a->from_grid);
+    aa_ctl_command(a, "tapb 2", 0);                      /* Remove asks, then keeps the card */
+    aa_ctl_command(a, "press", 0);
+    CHECK(a->action == AA_ACT_REMOVE && !strcmp(a->target, "HeroSwap") && a->open && a->card);
+    a->action = AA_ACT_NONE;
+    aa_ctl_command(a, "tapb 99", 0);                     /* Back: the page again */
+    CHECK(a->action == AA_ACT_OPEN && !strcmp(a->target, AA_GRID) && !a->open);
+    a->action = AA_ACT_NONE;
+    aa_ctl_command(a, "open store:nf-aa", 0);            /* the Community tab's card too */
+    CHECK(a->card == AA_CARD_APP && a->tab == 1);
+    aa_ctl_command(a, "open", 0);
+    CHECK(!a->from_grid && !a->card);
+    aa_ctl_command(a, "open store:Nothing", 0);          /* not in the catalog: the list */
+    CHECK(a->open && !a->card && !a->from_grid);
+}
+
 static void test_headless_card(AaCtl *a) {
     aa_ctl_local(a, "app\tWeather\tWeather\t-\t1.7.0\t0\t\t-\n"
                     "app\tDiag\tDiag\t-\t0.2.2\t0\t\theadless\n");
@@ -255,6 +314,80 @@ static int native_rows(const AaCtl *a, AaRow *rows, int *focus) {
 }
 
 static void test_home_arrange(AaCtl *a);
+
+/* what pidin -F "%a|%n|%d|" prints on a unit: a heading, its own complaints, stock programs, ours */
+static const char PIDIN[] = "     pid|name| data|\ncouldn't fill_status()\n\n"
+    "       1|procnto-smp-instr | 0|\n   90000|opt/hmi/ID5/bin/HmiMain3D | 185M|\n"
+    " 8495148|var/opt/hmi/data/ID5/Plugins/Weather/weatherd | 204K|\n"
+    " 8495200|var/opt/hmi/data/ID5/Plugins/Deck/deck-qnx | 564K|\n"
+    " 8495300|var/opt/hmi/data/ID5/Plugins/HeroSwap/one | 8M|\n"
+    " 8495301|var/opt/hmi/data/ID5/Plugins/HeroSwap/two | 100K|\n"
+    " 8495400|var/opt/browser-wk/wkscreen-3e81b74f | 40M|\n";
+
+static void test_procs(void) {
+    static AaProcs now, before;
+    char lines[AA_RUN_CAP];
+    aa_procs_parse(&before, PIDIN);
+    CHECK(before.n == 4 && !strcmp(before.p[0].app, "Browser") && !strcmp(before.p[3].app, "Weather"));   /* sorted */
+    const AaProc *hero = aa_procs_find(&before, "HeroSwap");
+    CHECK(hero && hero->npid == 2 && hero->pid[1] == 8495301 && hero->kb == 8292);
+    CHECK(!aa_procs_find(&before, "HmiMain3D"));                                     /* never a stock program */
+    now = before;
+    before.at_ms = 1000;
+    now.at_ms = 4000;
+    before.p[3].cpu_ms = 500;
+    now.p[3].cpu_ms = 860;
+    now.p[2].pid[0]++;                                                               /* started again meanwhile */
+    before.p[2].cpu_ms = now.p[2].cpu_ms = 10;
+    aa_procs_usage(&now, &before);
+    CHECK(now.p[3].percent == 12 && now.p[2].percent == -1);
+    aa_procs_lines(&now, lines, sizeof lines);
+    CHECK(strstr(lines, "HeroSwap\t8292\t-1\nWeather\t204\t12\n") != 0);
+    CHECK(aa_procs_free_mb("CPU:ARM\nFreeMem:668Mb/2048Mb BootTime") == 668 && aa_procs_free_mb("") == -1);
+}
+
+/* Apps' "Running": rows, the question before a stop, Deck stays, Back */
+static void test_running(AaCtl *a) {
+    static const char LINES[] = "Browser\t40960\t3\nDeck\t564\t1\nWeather\t204\t-1\n";
+    static AaRow rows[AA_MAX_ROWS];
+    int focus, n;
+    a->status[0] = 0;
+    aa_ctl_local(a, "app\tDeck\tApp Installer\t-\t1.7.0\napp\tWeather\tWeather\t-\t1.7.0\n");
+    aa_ctl_command(a, "open apps", 0);
+    CHECK(aa_ctl_rows(a) == 3);                          /* App Installer, Weather, Running */
+    aa_ctl_command(a, "tap 2", 0);
+    CHECK(a->mode == AA_MODE_RUNNING && aa_ctl_level(a) == 1 && has(a, "mode\trunning\n"));
+    aa_ctl_command(a, "press", 0);                       /* the list is not there yet */
+    CHECK(a->action == AA_ACT_NONE);
+    aa_ctl_running(a, LINES, 668);                       /* Browser is not among the installed ones: left out */
+    CHECK(aa_ctl_rows(a) == 2 && has(a, "run\tDeck\tApp Installer\t564\t1\t2\nrun\tWeather\tWeather\t204\t-1\t0\n"));
+    n = native_rows(a, rows, &focus);
+    CHECK(n >= 4 && !strcmp(rows[0].text, "App Installer  -  0.6 MB  1%") && rows[0].kind == AA_ROW_INFO);
+    CHECK(!strcmp(rows[1].text, "Weather  -  0.2 MB") && !strcmp(rows[2].text, "Free memory: 668 MB"));
+    aa_ctl_command(a, "tap 0", 0);
+    aa_ctl_command(a, "tap 0", 0);
+    CHECK(a->action == AA_ACT_NONE);                     /* App Installer shows this list: it stays */
+    aa_ctl_command(a, "tap 1", 0);
+    CHECK(a->action == AA_ACT_NONE && has(a, "\t-1\t1\n"));
+    aa_ctl_command(a, "ring -1", 0);                     /* turned away: asks again next time */
+    aa_ctl_command(a, "ring 1", 0);
+    aa_ctl_command(a, "press", 0);
+    CHECK(a->action == AA_ACT_NONE);
+    n = native_rows(a, rows, &focus);
+    CHECK(!strcmp(rows[1].text, "Stop Weather: sure?") && focus == 1);
+    aa_ctl_command(a, "press", 0);
+    CHECK(a->action == AA_ACT_STOP && !strcmp(a->target, "Weather") && a->open);
+    a->action = AA_ACT_NONE;
+    aa_ctl_running(a, "Deck\t564\t1\n", 668);           /* it is gone: the focus stays on a row */
+    CHECK(a->sel == 0);
+    aa_ctl_command(a, "back", 0);
+    CHECK(a->mode == AA_MODE_APPS && a->sel == 2 && a->open);
+    aa_ctl_command(a, "open running", 0);
+    CHECK(a->mode == AA_MODE_RUNNING);
+    aa_ctl_command(a, "tapback", 0);
+    CHECK(a->mode == AA_MODE_APPS && a->open);
+    aa_ctl_command(a, "close", 0);
+}
 
 /* the own main menu (T57): the stock sections, Apps, the installed apps; a section press opens its HMI state */
 static void test_home_mode(AaCtl *a) {
@@ -354,7 +487,7 @@ static void test_apps_rows_name_only(void) {
                     "app\tLong\tA very long application name here, longer still\tx\t1.0\t1.0\t0\t0\n");
     AaRow ar[8];
     int an = aa_native_rows(&apps, ar, 8);
-    CHECK(an == 4 && !strcmp(ar[1].text, "RaceChrono Display") && !strcmp(ar[2].text, "Weather"));
+    CHECK(an == 5 && !strcmp(ar[1].text, "RaceChrono Display") && !strcmp(ar[2].text, "Weather"));
     CHECK(!strcmp(ar[3].text, "A very long application name her.."));
 }
 
@@ -469,6 +602,7 @@ int main(void) {
     CHECK(!a.card && !has(&a, "code\t"));
     test_catalog_chunks(&a);
     test_ring_and_install(&a);
+    test_installed_slot(&a);
     test_settings_tile(&a);
     test_restart_row(&a);
     a.restart = 0;
@@ -476,6 +610,9 @@ int main(void) {
     test_tabs_and_taps(&a);
     test_attention(&a);
     test_apps_mode(&a);
+    test_procs();
+    test_running(&a);
+    test_store_page(&a);
     test_headless_card(&a);
     test_home_mode(&a);
     test_language(&a);

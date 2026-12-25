@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.join(HERE, "..", "vendor"))   # the nbte package (ven
 from nbte import lineicon  # noqa: E402
 
 ENTRY_ICON = 59001          # imageIdModel 2499 in Deck.xml: past the site icons (ImageID = index in AA_ICONS + 1)
-SWAP_RB = True              # the plugin image path shows red and blue exchanged (white icon: no visible change)
 
 
 def main():
@@ -32,7 +31,7 @@ def main():
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             for name in names:
                 archive.write(os.path.join(folder, name), name)
-            archive.writestr("%d.png" % ENTRY_ICON, lineicon.icon_png("installer", swap_rb=SWAP_RB))
+            archive.writestr("%d.png" % ENTRY_ICON, lineicon.icon_png("installer"))
     apps_copy = os.path.join(HERE, "..", "..", "apps-menu", "res", "app_icons.zip")
     if os.path.isdir(os.path.dirname(apps_copy)) and not same_icons(path, apps_copy):
         shutil.copyfile(path, apps_copy)

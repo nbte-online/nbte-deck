@@ -1,0 +1,18 @@
+{
+  "name": "Deck",
+  "version": "1.6.42",
+  "sha256": "33adbab957f525e5a41558eb1a9656500770fec55cefd8d95f460a5945ff9795",
+  "bytes": 981867,
+  "files": 15,
+  "released": "2026-12-25",
+  "notes": [
+    "Add apps can also be shown as tiles with icons in Browser (Settings)",
+    "The store card says Installed right after an install",
+    "The Apps tile on the home screen has its own icon",
+    "New web apps open without a restart; apps with a plugin can too, with hot_load=1 (off by default)"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "07f246a3628239adc5b734056680eda19830d2e9"
+}

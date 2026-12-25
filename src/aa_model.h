@@ -10,7 +10,7 @@
  *   app <id> <name> <summary> <installed version or -> <latest version> [<good> <bad> [<count> <reason>]]
  *   view list|card|connect   sel <n>     button <n>   (the focused card button)
  *                         (sel 0 = the first tile; the apps from 1; restart after them; -2/-1 = a focused tab)
- *   mode apps|home        (the manager: installed apps, the first tile opens the store; home: the own main menu,
+ *   mode apps|home|running  (the manager: installed apps, the first tile opens the store; home: the own main menu,
  *                         the stock sections "@<state>" first; else the store)
  *   tabs <name> <name>    tab <n>     (the store's tabs in the header and the shown one)
  *   buttons <label>...    (the card's buttons, left to right; the first is the blue one unless it is Back)
@@ -18,6 +18,8 @@
  *   layout grid|list      (the apps as a grid of icon tiles, the default, or as the plain list: deck.conf addapps_view)
  *   status <text>         progress <0..100, -1 = none>        error <text>
  *   restart <1|2>         (the list's last row is "Restart iDrive now"; 2 = pressed, restarting)
+ *   run <id> <name> <KB> <percent> <state>   (mode running: an app in memory, parsed into apps[]; state 0 a press asks
+ *                         to stop it, 1 asked: the next one stops it, 2 stays)      free <MB>  (free memory, 0 unknown)
  *   htile <id> <name> <size> <on> <info>   (Home, mode home: one tile a line, parsed into apps[]: on 0 = hidden,
  *                         info = summary)       edit <0|1|2>  (Home: 1 arranging, 2 a tile carried by the knob)
  */
@@ -33,6 +35,7 @@ extern "C" {
 typedef struct {
     char id[32], name[96], summary[400], installed[24], latest[24];   /* bytes: Cyrillic takes 2 a letter */
     int good, bad;                                         /* the site's ratings, 0 0 = none */
+    int run_kb, run_percent, run_state;     /* a running app: memory, CPU load (-1 not known yet), the line's state */
     int attention;
     int hidden;                                            /* Home: a tile the owner hid (shown while arranging) */
     char reason[41];
@@ -48,15 +51,23 @@ typedef struct {
     AaApp apps[AA_MAX_APPS];
     int napps, card, sel, button, progress, restart, list;   /* list: the plain list instead of the grid */
     int code_s;                                              /* seconds the code is still good for */
-    int apps_mode, ntabs, tab, nbuttons;                     /* apps_mode: 1 apps, 2 home */
+    int free_mb;                                            /* running: the unit's free memory */
+    int apps_mode, ntabs, tab, nbuttons;                     /* apps_mode: AA_LIST_* */
     int edit;                                                /* Home: 1 arranging, 2 moving a tile */
     char tabs[AA_MAX_TABS][24], buttons[AA_MAX_BUTTONS][24];
 } AaModel;
 
+enum { AA_LIST_STORE, AA_LIST_APPS, AA_LIST_HOME, AA_LIST_RUNNING };
 enum { AA_NOT_INSTALLED, AA_INSTALLED, AA_UPDATE };
 
 void aa_parse(AaModel *m, const char *text);
 int aa_badge_count(const AaApp *a);
+/* rows of the list: first tile, apps, "Running" (apps mode), restart; the row of the last two, -1 when not there */
+int aa_rows_total(const AaModel *m);
+int aa_running_row(const AaModel *m);
+int aa_restart_row(const AaModel *m);
+/* a running app's row: "Weather  -  0.2 MB  1%", or the question whether to stop it */
+void aa_run_line(const AaApp *a, char *out, int cap);
 int aa_state(const AaApp *a);
 /* the first tile: Connect while the site says the car has no account, else Settings (store) / App Installer (apps) */
 int aa_connect_lead(const AaModel *m);

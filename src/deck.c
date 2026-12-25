@@ -52,17 +52,17 @@
 #include "../vendor/netlink/nl_core.h"  /* nl_dns_build / nl_dns_parse_a (NetLink) for the online mode */
 #include "nbte_attention.h"
 #include "nbte_config.h"
+#include "aa_procs.h"
 #include "aa_ctl.h"                     /* the Add apps screen (T42) */
 #include "aa_model.h"                   /* its rows for the HMI's own lists (addapps_view=native) */
 #include "nbte_deck_rows.h"
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.40"
+#define DECK_VERSION "1.6.42"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
-#define MAX_UDP 4
 #define MAX_CLIENTS 16
 #define MAX_FILES 128
 #define PAIR_WINDOW_S 120
@@ -128,7 +128,6 @@ static char g_data[160] = "/var/opt/nbtdeck";
 static char g_plugins[160] = "/var/opt/hmi/data/ID5/Plugins";
 static unsigned g_port = NDK_PORT;
 static long g_idle_exit = 1800;
-static int g_udp[MAX_UDP], g_nudp;
 static Client g_clients[MAX_CLIENTS];
 static int g_nclients;
 static Session g_sessions[MAX_CLIENTS + 2];
@@ -184,6 +183,12 @@ static void logf_(const char *fmt, ...) {
     }
     write(2, line, (size_t)n);
 }
+
+#define NBTE_UDP_LOG logf_
+#define NBTE_UDP_ADDR ndk_sockaddr
+#define NBTE_UDP_ERRNO NDK_ERRNO
+#include "nbte_udp.h"
+static NbteUdp g_udp;                    /* the packet port on every network stack */
 
 static int read_small(const char *path, char *buf, int cap) {
     int fd = open(path, O_RDONLY);
@@ -826,6 +831,74 @@ static int verify_installed(const char *cur, const Pkg *pkg) {
     return 0;
 }
 
+/* ---- a new app without a restart ------------------------------------------------------------------------------
+ * The HMI loads a plug-in on request: message PluginLoad of its own MOST block HMIControl, sent with hudsend. Used only
+ * for an app this HMI has not loaded yet: replacing a running plug-in needs an unload first, which may leave its old
+ * code and pictures behind, so an update keeps asking for a restart. loaded.txt (in RAM, gone with a restart) lists
+ * the apps that may be loaded; when in doubt an app is on it and the owner is asked for a restart as before. */
+#define PLUGIN_LOAD_S 20                          /* seconds; a healthy load takes 1-3 */
+static int g_hot_load;                            /* deck.conf hot_load */
+static int g_installed_ready;                     /* the last install works without a restart */
+static int run_prog(char *const argv[], const char *in_path, const char *out_path, int timeout_s);
+
+static int loaded_app(const char *app) {
+    char path[200], buf[4096], line[40];
+    pathf(path, sizeof path, g_state, "loaded.txt");
+    if (read_small(path, buf, sizeof buf) <= 0) return 1;
+    snprintf(line, sizeof line, "\n%s\n", app);
+    return strstr(buf, line) != 0;
+}
+
+static void loaded_add(const char *app) {
+    char path[200], buf[4096];
+    pathf(path, sizeof path, g_state, "loaded.txt");
+    int n = read_small(path, buf, sizeof buf);
+    if (n <= 0 || loaded_app(app)) return;
+    if ((size_t)n + strlen(app) + 2 > sizeof buf) { g_hot_load = 0; return; }   /* cannot remember it: stop loading */
+    n += snprintf(buf + n, sizeof buf - (size_t)n, "%s\n", app);
+    if (write_atomic(path, buf, (size_t)n, 0644) != 0) g_hot_load = 0;
+}
+
+/* first start after a restart: every app in the plug-in folder counts as loaded */
+static void loaded_init(void) {
+    char path[200], buf[4096];
+    pathf(path, sizeof path, g_state, "loaded.txt");
+    if (exists(path)) return;
+    size_t n = (size_t)snprintf(buf, sizeof buf, "\n");
+    DIR *d = opendir(g_plugins);
+    if (!d) return;
+    void *ent;
+    while ((ent = readdir(d))) {
+        const char *name = qm_dirent_name(ent);
+        if (!valid_app_name(name)) continue;
+        if (n + strlen(name) + 2 > sizeof buf) { closedir(d); return; }         /* no list: always a restart */
+        n += (size_t)snprintf(buf + n, sizeof buf - n, "%s\n", name);
+    }
+    closedir(d);
+    write_atomic(path, buf, n, 0644);
+}
+
+/* 1: the app works right now. A web app has no library, Browser reads its files when it is opened. */
+static int ready_without_restart(const char *app) {
+    char path[200], tool[200], out[200], message[96];
+    snprintf(path, sizeof path, "%s/%s/%s", g_plugins, app, app);
+    if (!exists(path)) return 1;
+    snprintf(tool, sizeof tool, "%s/Deck/hudsend", g_plugins);
+    if (!g_hot_load || loaded_app(app) || !exists(tool)) return 0;
+    loaded_add(app);                              /* before the try: an unanswered request may still have loaded it */
+    /* sender handle 0001, text type 01, the name, its end, location 01 (the writable plug-in folder) */
+    int n = snprintf(message, sizeof message, "1:C32:000101");
+    for (const char *c = app; *c && n + 8 < (int)sizeof message; c++)
+        n += snprintf(message + n, sizeof message - (size_t)n, "%02x", (unsigned)(unsigned char)*c);
+    snprintf(message + n, sizeof message - (size_t)n, "0001");
+    char a1[] = "-f", a2[] = "CF";
+    char *argv[] = {tool, a1, a2, message, 0};
+    pathf(out, sizeof out, g_data, "load.txt");
+    int rc = run_prog(argv, 0, out, PLUGIN_LOAD_S);
+    logf_("load %s without a restart: rc %d", app, rc);
+    return rc == 0;
+}
+
 static int do_install(char *msg, size_t msgn) {
     char pkgpath[200], stage[200], cur[200];
     char err[96];
@@ -865,7 +938,9 @@ static int do_install(char *msg, size_t msgn) {
     }
     backup_prune(g_pkg.name);
     unlink(pkgpath);
-    snprintf(msg, msgn, "Installed %s %s - restart iDrive", g_pkg.name, g_pkg.version);
+    g_installed_ready = ready_without_restart(g_pkg.name);
+    snprintf(msg, msgn, "Installed %s %s - %s", g_pkg.name, g_pkg.version,
+             g_installed_ready ? "ready to use" : "restart iDrive");
     return 0;
 }
 
@@ -2386,10 +2461,12 @@ static void aa_job_step(long now) {
         if (g_req.state == ST_DONE) {
             g_aa.progress = 100;
             snprintf(g_aa.status, sizeof g_aa.status,
-                     aa_tr("Installed %s. Restart iDrive (the last item) when you are done"),
+                     aa_tr(g_installed_ready ? "Installed %s. It is ready to use"
+                                             : "Installed %s. Restart iDrive (the last item) when you are done"),
                      g_aa_community[0] ? g_req.app : g_aa_job);
             snprintf(g_aa.want, sizeof g_aa.want, "catalog");    /* the installed version changed */
-            if (!g_aa.restart) g_aa.restart = 1;                  /* one restart for every install of this visit */
+            if (!g_aa.restart && !g_installed_ready) g_aa.restart = 1;   /* one restart for all of this visit */
+            if (g_installed_ready) g_aa.installed_sel = 0;               /* the card offers Open at once */
         } else {
             g_aa.progress = -1;
             snprintf(g_aa.error, sizeof g_aa.error, "%s", g_req.msg);
@@ -2397,7 +2474,7 @@ static void aa_job_step(long now) {
         g_aa.button = AA_BUTTON_LAST;                /* Back: a second press must not install (or remove) it again */
         g_aa_job[0] = 0;
         g_aa_req = 0;
-        if (g_aa.mode == AA_MODE_APPS || g_aa.from_apps) aa_local_scan();
+        aa_local_scan();                             /* the card says Installed / Updated at once, no second Install */
     } else if (!g_aa_req && now - g_aa_job_seen >= 180) {
         g_aa.progress = -1;
         snprintf(g_aa.error, sizeof g_aa.error, "%s", aa_tr("No answer from your account (is the car online?)"));
@@ -2442,6 +2519,76 @@ static void aa_note_step(long now) {
     snprintf(g_aa.note, sizeof g_aa.note, aa_tr("Logs now: %d files, %ld KB. nbte.online %s. %s"), files,
              (bytes + 1023) / 1024, when,
              aa_tr(cloud_online() ? "Online." : "Offline: they go when the car is online."));
+}
+
+/* ---- the running apps (aa_procs.h) ---- */
+
+static AaProcs g_procs;
+static struct { AaProc app; long kill_at; int killed; } g_stop;   /* the app being stopped; kill_at 0 = none */
+
+static void aa_run_scan(void) {
+    static char text[16384], lines[AA_RUN_CAP];
+    static AaProcs before;
+    char path[200], info[512];
+    char pidin[] = "/bin/pidin", flag[] = "-F", format[] = "%a|%n|%d|", about[] = "info";
+    char *const list[] = {pidin, flag, format, 0}, *const memory[] = {pidin, about, 0};
+    pathf(path, sizeof path, g_state, "pidin.txt");
+    if (run_prog(list, 0, path, 3) < 0 || read_small(path, text, sizeof text) <= 0) return;
+    before = g_procs;
+    aa_procs_parse(&g_procs, text);
+    aa_procs_clocks(&g_procs, now_ms());
+    aa_procs_usage(&g_procs, &before);
+    int known = run_prog(memory, 0, path, 3) >= 0 && read_small(path, info, sizeof info) > 0;
+    aa_procs_lines(&g_procs, lines, sizeof lines);
+    aa_ctl_running(&g_aa, lines, known ? aa_procs_free_mb(info) : 0);
+}
+
+/* how many of the processes being stopped the last list still has; signal != 0 is sent to each of them */
+static int aa_stop_left(int signal) {
+    const AaProc *now = aa_procs_find(&g_procs, g_stop.app.app);
+    int left = 0;
+    for (int i = 0; now && i < now->npid; i++)
+        for (int k = 0; k < g_stop.app.npid; k++)
+            if (now->pid[i] == g_stop.app.pid[k]) {
+                left++;
+                if (signal) kill(now->pid[i], signal);
+            }
+    return left;
+}
+
+/* Stop pressed twice: SIGTERM lets a daemon close its files and sessions; what is left after 3 s is killed. */
+static void aa_stop(const char *app) {
+    const AaProc *p = aa_procs_find(&g_procs, app);
+    if (!p || !strcmp(app, "Deck")) return;
+    g_stop.app = *p;
+    g_stop.kill_at = mono_s() + 3;
+    g_stop.killed = 0;
+    logf_("apps: stop %s, %d processes", app, aa_stop_left(15));
+}
+
+/* the running list while it is shown, and the end of a stop */
+static void aa_run_step(long now) {
+    static long next;
+    int shown = g_aa.open && g_aa.mode == AA_MODE_RUNNING;
+    if (!shown && !g_stop.kill_at) { next = 0; return; }
+    if (now < next) return;
+    aa_run_scan();
+    next = now + (g_stop.kill_at ? 1 : 3);
+    if (!g_stop.kill_at) return;
+    int left = aa_stop_left(0);
+    if (left && now < g_stop.kill_at) return;
+    if (left && !g_stop.killed) {
+        logf_("apps: %s still has %d processes, killed", g_stop.app.app, aa_stop_left(9));
+        g_stop.killed = 1;
+        g_stop.kill_at = now + 2;
+        return;
+    }
+    char name[48];
+    aa_ctl_name(&g_aa, g_stop.app.app, name, sizeof name);
+    snprintf(g_aa.status, sizeof g_aa.status,
+             aa_tr(left ? "%s did not stop" : "Stopped %s. It starts again when you use it, or with iDrive"), name);
+    logf_("apps: %s %s", g_stop.app.app, left ? "did not stop" : "stopped");
+    g_stop.kill_at = 0;
 }
 
 /* The live line of each app's tile (nbte_tileinfo.h: the temperature, the next turn), read again every few seconds
@@ -2502,6 +2649,19 @@ static void aa_write_rows(const char *model) {
     write_atomic(path, text, (size_t)len, 0644);
 }
 
+/* the catalog for the store page with tiles (store.json, read by Browser's web server), when it changed */
+static void aa_store_step(long now) {
+    static char last[AA_CAT_CAP * 2], text[AA_CAT_CAP * 2];
+    static long next_look;
+    char path[200];
+    if (now < next_look) return;
+    next_look = now + 1;
+    int len = aa_ctl_store_json(&g_aa, aa_lang(), text, sizeof text);
+    if (len < 0 || !strcmp(text, last)) return;
+    pathf(path, sizeof path, g_state, "store.json");
+    if (write_atomic(path, text, (size_t)len, 0644) == 0) memcpy(last, text, sizeof last);
+}
+
 /* every loop turn: the ring file, the job, the renderer process, the model file when it changed */
 static void aa_tick(void) {
     static char last[16384], model[16384];
@@ -2517,7 +2677,9 @@ static void aa_tick(void) {
     if (g_aa_pid > 0) aa_tap_orphan();
     aa_job_step(now);
     aa_note_step(now);
+    aa_run_step(now);
     aa_nav_step(now);
+    aa_store_step(now);
 #ifdef QNX_TARGET
     if (g_aa_pid > 0 && waitpid(g_aa_pid, 0, QM_WNOHANG) == g_aa_pid) g_aa_pid = 0;
 #else
@@ -2578,6 +2740,7 @@ static void aa_nav_step(long now) {
         g_aa.code_s = (int)(g_pair_until - now);
     }
     if (g_aa.action == AA_ACT_REMOVE) aa_remove(g_aa.target);
+    if (g_aa.action == AA_ACT_STOP) aa_stop(g_aa.target);
     snprintf(open_nav, sizeof open_nav, "open:%s", g_aa.target);
     int level = g_aa.open ? aa_ctl_level(&g_aa) : 0;
     nav = g_aa.action == AA_ACT_SETTINGS ? "main" : g_aa.action == AA_ACT_OPEN ? open_nav
@@ -2648,12 +2811,29 @@ static void aa_tap_orphan(void) {
     g_aa_orphan_ms = now_ms();
 }
 
-/* "aa open [apps[:APP| @N]|home] [native] | close | back | press" from the Deck screen and the Apps screen; "native"
+/* the store wants the site's catalog: ask at once instead of at the next turn of the cloud sync */
+static void aa_cloud_now(void) {
+    if (g_cl.st != CL_IDLE || cloud_online()) return;
+    g_cl.next_ms = now_ms();
+    g_cl.fails = 0;
+}
+
+/* "aa catalog": the store page with tiles is opening: what is installed and the catalog again, no window */
+static void aa_catalog(void) {
+    aa_lang_load();
+    aa_local_scan();
+    if (!g_aa.want[0]) snprintf(g_aa.want, sizeof g_aa.want, "catalog");
+    aa_cloud_now();
+}
+
+/* "aa open [apps[:APP| @N]|store:APP|home|running] [native] | close | back | press" from the Deck and Apps
+ * screens; "native"
  * comes from a plugin that shows the window in its own HMI lists: no renderer for this opening, the list layout,
  * the rows in aa_rows. The word goes before the command is handled, so every opening has a native form. */
 static void aa_command(const char *cmd) {
     long now = mono_s();
     char before[48], tap[32], open[64];
+    if (!strcmp(cmd, "catalog")) { aa_catalog(); return; }
     if (!strncmp(cmd, "open", 4)) {
         const char *native = strstr(cmd, "native");
         g_aa_native_open = native != 0;
@@ -2668,7 +2848,8 @@ static void aa_command(const char *cmd) {
         }
     }
     snprintf(before, sizeof before, "%s", g_aa.want);
-    int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9) || !strncmp(cmd, "open home", 9);
+    int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9) || !strncmp(cmd, "open home", 9)
+                  || !strncmp(cmd, "open running", 12) || !strncmp(cmd, "open store:", 11);
     if (!opening) aa_ring_step(now);                 /* the last notches first: a quick turn + press hits the right tile */
     if (!strcmp(cmd, "press") && g_aa_pid) {
         aa_tap_take(tap, sizeof tap);
@@ -2683,10 +2864,7 @@ static void aa_command(const char *cmd) {
         if (!g_aa_job[0]) { g_aa.error[0] = 0; g_aa.status[0] = 0; g_aa.progress = -1; }
         if (g_cl.st == CL_OFF)
             snprintf(g_aa.error, sizeof g_aa.error, "%s", aa_tr("This car is not online: no cloud_host in deck.conf"));
-        if (g_cl.st == CL_IDLE && !cloud_online()) {   /* the owner is looking at the screen: try the cloud now */
-            g_cl.next_ms = now_ms();
-            g_cl.fails = 0;
-        }
+        aa_cloud_now();                              /* the owner is looking at the screen */
     }
     int card_before = g_aa.card, sel_before = g_aa.sel;
     aa_ctl_command(&g_aa, cmd, now);
@@ -2756,48 +2934,6 @@ static void poll_cmd(void) {
     }
 }
 
-/* ---- UDP on every io-pkt instance (as rcdash.c) ------------------------------------------------------------- */
-static void udp_open_all(void) {
-    char socks[MAX_UDP][64];
-    int n = 0;
-    socks[n++][0] = 0;
-#ifdef QNX_TARGET
-    DIR *d = opendir("/");
-    if (d) {
-        void *ent;
-        char p[160];
-        while ((ent = readdir(d)) && n < MAX_UDP) {
-            const char *name = qm_dirent_name(ent);
-            if (name[0] == '.' || !strcmp(name, "dev") || !strcmp(name, "proc") || !strcmp(name, "net")) continue;
-            snprintf(p, sizeof p, "/%s/dev/socket", name);
-            if (access(p, 0) == 0) snprintf(socks[n++], 64, "/%s", name);
-        }
-        closedir(d);
-    }
-#endif
-    for (int i = 0; i < n && g_nudp < MAX_UDP; i++) {
-#ifdef QNX_TARGET
-        if (socks[i][0]) setenv("SOCK", socks[i], 1); else unsetenv("SOCK");
-#endif
-        int fd = socket(AF_INET, SOCK_DGRAM, 0);
-        if (fd < 0) continue;
-        int one = 1;
-        struct sockaddr_in a;
-        ndk_sockaddr(&a, INADDR_ANY, g_port);
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
-            logf_("udp %u on %s: errno %d", g_port, socks[i][0] ? socks[i] : "default stack", NDK_ERRNO);
-            close(fd);
-            continue;
-        }
-        logf_("udp %u on %s", g_port, socks[i][0] ? socks[i] : "default stack");
-        g_udp[g_nudp++] = fd;
-    }
-#ifdef QNX_TARGET
-    unsetenv("SOCK");
-#endif
-}
-
 /* ---- commands ----------------------------------------------------------------------------------------------- */
 static void conf_load(const char *path) {
     static char buf[2 * NBTE_CONF_SIZE];
@@ -2823,6 +2959,7 @@ static void conf_load(const char *path) {
             else if (!strcmp(k, "cloud_port")) g_cl.port = (unsigned)strtol(v, 0, 10);
             else if (!strcmp(k, "cloud_dns") && v[0]) snprintf(g_cl.dns, sizeof g_cl.dns, "%s", v);
             else if (!strcmp(k, "restart_cmd") && v[0]) snprintf(g_restart_cmd, sizeof g_restart_cmd, "%s", v);
+            else if (!strcmp(k, "hot_load")) g_hot_load = !strcmp(v, "1");
             else if (!strcmp(k, "nbtf_root") && v[0] == '/') snprintf(g_nbtf_root, sizeof g_nbtf_root, "%s", v);
             else if (!strcmp(k, "mount_sda0")) g_mount_sda0 = (int)strtol(v, 0, 10);
             else if (!strcmp(k, "aa_model") && v[0] == '/') snprintf(g_aa_model, sizeof g_aa_model, "%s", v);
@@ -2867,24 +3004,31 @@ static int cmd_status(void) {
 }
 
 static void poll_network(void) {
-    struct pollfd pfd[MAX_UDP + 1];
-    for (int i = 0; i < g_nudp; i++) { pfd[i].fd = g_udp[i]; pfd[i].events = NDK_POLLIN; pfd[i].revents = 0; }
+    struct pollfd pfd[NBTE_UDP_MAX + 1];
+    int slot_of[NBTE_UDP_MAX], nudp = 0;
+    nbte_udp_retry(&g_udp, mono_s());
+    for (int i = 0; i < g_udp.count; i++) {
+        if (g_udp.slot[i].fd < 0) continue;
+        pfd[nudp].fd = g_udp.slot[i].fd; pfd[nudp].events = NDK_POLLIN; pfd[nudp].revents = 0;
+        slot_of[nudp++] = i;
+    }
     short cev = 0;
-    int cfd = cloud_fd(&cev), np = g_nudp;
+    int cfd = cloud_fd(&cev), np = nudp;
     if (cfd >= 0) { pfd[np].fd = cfd; pfd[np].events = cev; pfd[np].revents = 0; np++; }
-    int r = poll(pfd, (unsigned)np, 250);
+    int r = np ? poll(pfd, (unsigned)np, 250) : (usleep(250000), 0);
     if (r < 0 && NDK_ERRNO != NDK_EINTR) usleep(100000);
     if (g_xfer.active) poll_cmd();
     transfer_tick(mono_s());
-    for (int i = 0; r > 0 && i < g_nudp; i++) {
+    for (int i = 0; r > 0 && i < nudp; i++) {
         if (!pfd[i].revents) continue;
         uint8_t data[NDK_HDR + NDK_MAX_PAYLOAD + NDK_MAC + 16];
         struct sockaddr_in from;
         socklen_t fl = sizeof from;
-        ssize_t k = recvfrom(g_udp[i], data, sizeof data, 0, (struct sockaddr *)&from, &fl);
-        if (k > 0) handle_packet(g_udp[i], data, (unsigned)k, &from, fl);
+        ssize_t k = recvfrom(pfd[i].fd, data, sizeof data, 0, (struct sockaddr *)&from, &fl);
+        if (k > 0) handle_packet(pfd[i].fd, data, (unsigned)k, &from, fl);
+        else if (k < 0) nbte_udp_failed(&g_udp, slot_of[i], mono_s());
     }
-    cloud_step(cfd >= 0 && r > 0 ? pfd[g_nudp].revents : 0);
+    cloud_step(cfd >= 0 && r > 0 ? pfd[nudp].revents : 0);
 }
 
 static int cmd_serve(const char *conf, unsigned port_override, const char *data_o, const char *plugins_o) {
@@ -2903,13 +3047,13 @@ static int cmd_serve(const char *conf, unsigned port_override, const char *data_
     uint8_t probe[4];
     if (random_bytes(probe, 4) != 0) { logf_("no /dev/urandom - refusing to run"); return 1; }
     mkdirs(g_data);
+    loaded_init();
     if (diag_installed()) diag_config();
     clients_load();
     aa_ctl_init(&g_aa);
     g_aa.list_layout = g_aa_list_layout;
     logf_("deck " DECK_VERSION " start: port %u, data %s, plugins %s, %d paired", g_port, g_data, g_plugins, g_nclients);
-    udp_open_all();
-    if (!g_nudp) { logf_("no UDP socket"); return 1; }
+    if (!nbte_udp_open(&g_udp, g_port)) { logf_("no UDP socket"); return 1; }
     cloud_init();
     g_last_activity = mono_s();
     write_screen();

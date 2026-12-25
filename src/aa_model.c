@@ -51,6 +51,20 @@ static const char *parse_app(AaApp *a, const char *p, int home) {
     return p;
 }
 
+/* One "run" row: id name KB percent state. */
+static const char *parse_run(AaApp *a, const char *p) {
+    char val[24];
+    p = field(p, a->id, sizeof a->id);
+    p = field(p, a->name, sizeof a->name);
+    p = field(p, val, sizeof val);
+    a->run_kb = to_int(val);
+    p = field(p, val, sizeof val);
+    a->run_percent = to_int(val);
+    p = field(p, val, sizeof val);
+    a->run_state = to_int(val);
+    return p;
+}
+
 /* A key with one number or word after it. */
 static void parse_value(AaModel *m, const char *key, const char *val) {
     if (!strcmp(key, "view")) m->card = !strcmp(val, "card") ? 1 : !strcmp(val, "connect") ? 2 : 0;
@@ -59,7 +73,9 @@ static void parse_value(AaModel *m, const char *key, const char *val) {
     else if (!strcmp(key, "button")) m->button = to_int(val);
     else if (!strcmp(key, "progress")) m->progress = to_int(val);
     else if (!strcmp(key, "restart")) m->restart = to_int(val);
-    else if (!strcmp(key, "mode")) m->apps_mode = !strcmp(val, "apps") ? 1 : !strcmp(val, "home") ? 2 : 0;
+    else if (!strcmp(key, "mode")) m->apps_mode = !strcmp(val, "apps") ? 1 : !strcmp(val, "home") ? 2
+                                                   : !strcmp(val, "running") ? AA_LIST_RUNNING : 0;
+    else if (!strcmp(key, "free")) m->free_mb = to_int(val);
     else if (!strcmp(key, "tab")) m->tab = to_int(val);
     else if (!strcmp(key, "edit")) m->edit = to_int(val);
 }
@@ -72,6 +88,7 @@ void aa_parse(AaModel *m, const char *text) {
         p = field(p, key, sizeof key);
         int home = !strcmp(key, "htile");
         if ((home || !strcmp(key, "app")) && m->napps < AA_MAX_APPS) p = parse_app(&m->apps[m->napps++], p, home);
+        else if (!strcmp(key, "run") && m->napps < AA_MAX_APPS) p = parse_run(&m->apps[m->napps++], p);
         else if (!strcmp(key, "tabs")) {
             for (m->ntabs = 0; m->ntabs < AA_MAX_TABS && *p && *p != '\n'; m->ntabs++)
                 p = field(p, m->tabs[m->ntabs], sizeof m->tabs[0]);
@@ -96,8 +113,19 @@ void aa_parse(AaModel *m, const char *text) {
     }
     if (m->sel < -m->ntabs) m->sel = -m->ntabs;
     if (m->tab < 0 || m->tab >= m->ntabs) m->tab = 0;
-    int rows = m->apps_mode == 2 ? m->napps : 1 + m->napps + (m->restart ? 1 : 0);   /* Home: no first tile */
+    int rows = m->apps_mode == 2 ? m->napps : aa_rows_total(m);   /* Home: no first tile */
     if (m->sel >= rows) m->sel = rows ? rows - 1 : 0;
+}
+
+int aa_running_row(const AaModel *m) { return m->apps_mode == AA_LIST_APPS ? m->napps + 1 : -1; }
+
+int aa_restart_row(const AaModel *m) {
+    return m->restart ? m->napps + 1 + (m->apps_mode == AA_LIST_APPS) : -1;
+}
+
+int aa_rows_total(const AaModel *m) {
+    if (m->apps_mode == AA_LIST_RUNNING) return m->napps;
+    return 1 + m->napps + (m->apps_mode == AA_LIST_APPS) + (m->restart ? 1 : 0);
 }
 
 int aa_state(const AaApp *a) {
@@ -119,8 +147,12 @@ const char *aa_lead_note(const AaModel *m) {
     if (m->apps_mode) return "New apps and updates";
     return aa_connect_lead(m) ? "Link this car to nbte.online" : "Pairing, devices, status";
 }
-const char *aa_title(const AaModel *m) { return m->apps_mode == 2 ? "Home" : m->apps_mode ? "Apps" : "Add apps"; }
+const char *aa_title(const AaModel *m) {
+    static const char *const titles[] = {"Add apps", "Apps", "Home", "Running"};
+    return titles[m->apps_mode];
+}
 const char *aa_empty_text(const AaModel *m) {
+    if (m->apps_mode == AA_LIST_RUNNING) return "Reading the list...";
     if (m->apps_mode) return "No apps installed yet";
     if (m->ntabs && m->tab == 1) return "No community apps for this car yet";
     if (aa_connect_lead(m)) return "Connect this car to your nbte.online account first";
@@ -241,12 +273,38 @@ static int own_image(const char *id) {
 /* The icon of an action row, by its English label (aa_button_label, aa_ctl's "buttons"), in the tiles' own style */
 static int action_image(const char *label) {
     static const char *const kinds[][2] = {
-        {"Install", "_install"}, {"Update", "_update"}, {"Updated", "_done"}, {"Open", "_open"},
+        {"Install", "_install"}, {"Update", "_update"}, {"Updated", "_done"}, {"Installed", "_done"},
+        {"Open", "_open"},
         {"Remove", "_forget"}, {"Remove: sure?", "_forget"}, {"Back", "_back"},
     };
     for (int i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); i++)
         if (!strcmp(label, kinds[i][0])) return own_image(kinds[i][1]);
     return 0;
+}
+
+void aa_run_line(const AaApp *a, char *out, int cap) {
+    int tenths = (a->run_kb * 10 + 512) / 1024;
+    if (a->run_state == 1) { snprintf(out, (size_t)cap, aa_tr("Stop %s: sure?"), a->name); return; }
+    int k = snprintf(out, (size_t)cap, "%s  -  %d.%d %s", a->name, tenths / 10, tenths % 10, aa_tr("MB"));
+    if (a->run_percent >= 0 && k < cap) snprintf(out + k, (size_t)(cap - k), "  %d%%", a->run_percent);
+}
+
+/* The running apps, then the free memory and what a stop does. */
+static int running_rows(const AaModel *m, AaRow *rows, int cap) {
+    char line[AA_ROW_TEXT];
+    int n = 0;
+    if (!m->napps) return row_wrap(rows, n, cap, aa_tr(aa_empty_text(m)), AA_WRAP);
+    for (int i = 0; i < m->napps && n < cap; i++) {
+        const AaApp *a = &m->apps[i];
+        aa_run_line(a, line, sizeof line);
+        n = row_add(rows, n, cap, a->run_state == 2 ? AA_ROW_INFO : AA_ROW_TAP, i, line, 0);
+        rows[n - 1].image = a->run_state == 1 ? own_image("_forget") : aa_icon_image(a->id);
+    }
+    if (m->free_mb > 0) {
+        snprintf(line, sizeof line, aa_tr("Free memory: %d MB"), m->free_mb);
+        n = row_add(rows, n, cap, AA_ROW_INFO, 0, line, 0);
+    }
+    return row_wrap(rows, n, cap, m->status[0] ? m->status : aa_tr("Press an app to stop it"), AA_WRAP);
 }
 
 static int list_rows(const AaModel *m, AaRow *rows, int cap) {
@@ -267,8 +325,12 @@ static int list_rows(const AaModel *m, AaRow *rows, int cap) {
         n = row_add(rows, n, cap, AA_ROW_TAP, i + 1, line, 0);
         if (n) rows[n - 1].image = aa_icon_image(m->apps[i].id);
     }
+    if (aa_running_row(m) >= 0 && n < cap) {
+        n = row_add(rows, n, cap, AA_ROW_TAP, aa_running_row(m), aa_tr("Running"), 0);
+        rows[n - 1].image = own_image("_status");
+    }
     if (m->restart && n < cap) {
-        n = row_add(rows, n, cap, AA_ROW_TAP, m->napps + 1,
+        n = row_add(rows, n, cap, AA_ROW_TAP, aa_restart_row(m),
                     aa_tr(m->restart == 2 ? "Restarting iDrive..." : "Restart iDrive now"), 0);
         rows[n - 1].image = own_image("_restart");
     }
@@ -403,6 +465,7 @@ int aa_native_rows(const AaModel *m, AaRow *rows, int cap) {
         if (m->card && m->sel >= 0 && m->sel < m->napps) return home_card_rows(m, rows, cap);
         return home_rows(m, rows, cap);
     }
+    if (m->apps_mode == AA_LIST_RUNNING) return running_rows(m, rows, cap);
     if (m->card == 2) return connect_rows(m, rows, cap);
     if (m->card && m->sel >= 1 && m->sel <= m->napps) return card_rows(m, rows, cap);
     return list_rows(m, rows, cap);

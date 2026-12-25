@@ -55,7 +55,7 @@ static int in_tab(const AaCtl *a, const char *line) {
 /* the catalog's line for an app id, 0 when the account does not list it */
 static const char *cat_line(const AaCtl *a, const char *id) {
     char f[40];
-    for (const char *p = a->cat; *p; p = next_line(p))
+    for (const char *p = a->cat; p && *p; p = next_line(p))
         if (!strncmp(p, "app\t", 4) && line_field(p, 1, f, sizeof f) == 0 && !strcmp(f, id)) return p;
     return 0;
 }
@@ -63,7 +63,7 @@ static const char *cat_line(const AaCtl *a, const char *id) {
 /* the unit's own line for an app id (aa_ctl_local), 0 when it is not installed */
 static const char *local_line(const AaCtl *a, const char *id) {
     char f[40];
-    for (const char *p = a->local; *p; p = next_line(p))
+    for (const char *p = a->local; p && *p; p = next_line(p))
         if (!strncmp(p, "app\t", 4) && line_field(p, 1, f, sizeof f) == 0 && !strcmp(f, id)) return p;
     return 0;
 }
@@ -74,14 +74,14 @@ int aa_ctl_hidden_in_apps(const char *id) { return !strcmp(id, "Apps") || !strcm
 /* start of the row-th shown "app" line, 0 when none. Apps: only the installed apps (2026-12-18, owner: apps not
  * on the unit belong to App Installer's store); the store: the shown tab's. */
 static const char *app_line(const AaCtl *a, int row) {
-    if (a->mode == AA_MODE_HOME) return 0;          /* Home has its own tiles (a->hm) */
+    if (a->mode == AA_MODE_HOME || a->mode == AA_MODE_RUNNING) return 0;          /* Home has its own tiles (a->hm) */
     if (a->mode == AA_MODE_STORE) {
-        for (const char *p = a->cat; *p; p = next_line(p))
+        for (const char *p = a->cat; p && *p; p = next_line(p))
             if (!strncmp(p, "app\t", 4) && in_tab(a, p) && row-- == 0) return p;
         return 0;
     }
     char id[40];
-    for (const char *p = a->local; *p; p = next_line(p))
+    for (const char *p = a->local; p && *p; p = next_line(p))
         if (!strncmp(p, "app\t", 4) && !(line_field(p, 1, id, sizeof id) == 0 && aa_ctl_hidden_in_apps(id))
             && row-- == 0) return p;
     return 0;
@@ -122,7 +122,42 @@ int aa_ctl_updates(const AaCtl *a) {
 void aa_ctl_local(AaCtl *a, const char *lines) {
     snprintf(a->local, sizeof a->local, "%s", lines);
     int rows = aa_ctl_rows(a);
-    if (a->mode != AA_MODE_STORE && a->sel >= rows) a->sel = rows - 1;
+    if (a->mode != AA_MODE_STORE && a->sel >= rows) a->sel = rows ? rows - 1 : 0;
+}
+
+/* start of the row-th line of the running apps, 0 when none */
+static const char *running_line(const AaCtl *a, int row) {
+    const char *p = a->running;
+    while (p && *p && row--) p = next_line(p);
+    return p && *p ? p : 0;
+}
+
+void aa_ctl_name(const AaCtl *a, const char *id, char *out, size_t n) {
+    const char *mine = local_line(a, id);
+    if (!mine || line_field(mine, 2, out, n) || !out[0]) snprintf(out, n, "%s", id);
+}
+
+/* The focus stays on its app when another one starts or ends above it. */
+void aa_ctl_running(AaCtl *a, const char *lines, int free_mb) {
+    char focused[33] = "", id[33];
+    const char *p = a->mode == AA_MODE_RUNNING ? running_line(a, a->sel) : 0;
+    int n = 0;
+    if (p) line_field(p, 0, focused, sizeof focused);
+    a->running[0] = 0;
+    a->free_mb = free_mb;
+    for (p = lines; p && *p; p = next_line(p)) {
+        int len = (int)strcspn(p, "\n");
+        line_field(p, 0, id, sizeof id);
+        if (!local_line(a, id) || n + len + 1 >= (int)sizeof a->running) continue;
+        n += snprintf(a->running + n, sizeof a->running - (size_t)n, "%.*s\n", len, p);
+    }
+    if (a->mode != AA_MODE_RUNNING) return;
+    int rows = aa_ctl_rows(a);
+    if (a->sel >= rows) a->sel = rows ? rows - 1 : 0;
+    for (int r = 0; r < rows; r++) {
+        line_field(running_line(a, r), 0, id, sizeof id);
+        if (!strcmp(id, focused)) a->sel = r;
+    }
 }
 
 int aa_ctl_count(const AaCtl *a) {
@@ -133,7 +168,12 @@ int aa_ctl_count(const AaCtl *a) {
 
 int aa_ctl_rows(const AaCtl *a) {
     if (a->mode == AA_MODE_HOME) return aa_home_rows(&a->hm);
-    return 1 + aa_ctl_count(a) + (a->restart ? 1 : 0);
+    if (a->mode == AA_MODE_RUNNING) {
+        int n = 0;
+        while (running_line(a, n)) n++;
+        return n;
+    }
+    return 1 + aa_ctl_count(a) + (a->mode == AA_MODE_APPS) + (a->restart ? 1 : 0);
 }
 
 int aa_ctl_home_available(const AaCtl *a, char *out, size_t n) {
@@ -219,7 +259,8 @@ int aa_ctl_buttons(const AaCtl *a, int *out) {
     if (!installed(a)) out[n++] = AA_BTN_INSTALL;
     else {                                           /* the same card in Apps and in the store */
         aa_ctl_field(a, a->sel - 1, 1, id, sizeof id);
-        if (!aa_ctl_headless(a)) out[n++] = AA_BTN_OPEN;
+        if (a->installed_sel == a->sel) out[n++] = AA_BTN_INSTALLED;   /* Open: after a restart */
+        else if (!aa_ctl_headless(a)) out[n++] = AA_BTN_OPEN;
         if (has_update(a)) out[n++] = AA_BTN_UPDATE;
         else if (a->updated_sel == a->sel) out[n++] = AA_BTN_UPDATED;
         if (strcmp(id, "Deck") && strcmp(id, "Apps")) out[n++] = AA_BTN_REMOVE;   /* the manager and the installer stay */
@@ -235,8 +276,8 @@ int aa_ctl_button(const AaCtl *a) {
 
 int aa_ctl_level(const AaCtl *a) {
     if (a->mode == AA_MODE_HOME) return a->hm.edit ? 1 + a->hm.card : 0;   /* arranging: Back stays on Home */
-    if (a->from_home) return 1 + (a->card ? 1 : 0) + (a->from_apps && a->mode == AA_MODE_STORE ? 1 : 0);
-    return (a->card ? 1 : 0) + (a->from_apps && a->mode == AA_MODE_STORE ? 1 : 0);
+    int below = (a->from_apps && a->mode == AA_MODE_STORE) || a->mode == AA_MODE_RUNNING;
+    return (a->from_home ? 1 : 0) + (a->card ? 1 : 0) + below;
 }
 
 /* ---- commands ---- */
@@ -312,11 +353,37 @@ static int press_apps_tile(AaCtl *a) {
     return store_card(a, id);
 }
 
+/* App Installer runs this very list */
+static int stoppable(const char *id) { return strcmp(id, "Deck") != 0; }
+
+/* A running app: the first press asks, the second one on the same row stops it. */
+static void press_running(AaCtl *a) {
+    char id[33];
+    const char *p = running_line(a, a->sel);
+    if (!p) return;
+    line_field(p, 0, id, sizeof id);
+    if (!stoppable(id)) return;
+    if (strcmp(a->stopping, id)) { snprintf(a->stopping, sizeof a->stopping, "%s", id); return; }
+    snprintf(a->target, sizeof a->target, "%s", id);
+    a->action = AA_ACT_STOP;
+    a->stopping[0] = 0;
+}
+
+static void to_running(AaCtl *a) {
+    a->mode = AA_MODE_RUNNING;
+    a->sel = 0;
+    a->stopping[0] = 0;
+    a->running[0] = 0;                               /* deck-qnx fills it at its next step */
+    if (!busy(a)) a->status[0] = 0;
+}
+
 static void press_tiles(AaCtl *a) {
-    int count = aa_ctl_count(a);
+    int count = aa_ctl_count(a), run = a->mode == AA_MODE_APPS;
+    if (a->mode == AA_MODE_RUNNING) { press_running(a); return; }
     if (a->sel < 0) { a->tab = a->sel + AA_TABS; return; }   /* a tab: shown; the focus stays, the knob goes on down */
     if (a->sel == 0) { press_lead(a); return; }
-    if (a->restart && a->sel == count + 1) {         /* the restart tile; never while an install runs */
+    if (run && a->sel == count + 1) { to_running(a); return; }
+    if (a->restart && a->sel == count + run + 1) {         /* the restart tile; never while an install runs */
         if (!busy(a)) a->restart = 2;
         return;
     }
@@ -357,7 +424,13 @@ static int back_home(AaCtl *a) {
 static void card_back(AaCtl *a) {
     a->card = 0;
     a->confirm = 0;
-    a->updated_sel = 0;
+    a->updated_sel = a->installed_sel = 0;
+    if (a->from_grid) {                              /* the tiles page opened this card: the window goes, it comes */
+        a->from_grid = 0;
+        a->open = 0;
+        a->action = AA_ACT_OPEN;
+        snprintf(a->target, sizeof a->target, "%s", AA_GRID);
+    }
     if (a->from_apps == 2) { a->mode = back_mode(a); a->from_apps = 0; a->tab = 0; a->sel = a->apps_sel; }
 }
 
@@ -365,13 +438,15 @@ static void press_card(AaCtl *a, long now) {
     int b[4], k = aa_ctl_button(a);
     aa_ctl_buttons(a, b);
     if (a->card == AA_CARD_CONNECT || b[k] == AA_BTN_BACK) { card_back(a); return; }
-    if (busy(a) || b[k] == AA_BTN_UPDATED) return;   /* one job at a time; the slot of a done update does nothing */
+    if (busy(a) || b[k] == AA_BTN_UPDATED || b[k] == AA_BTN_INSTALLED) return;   /* one job, or done */
     if (b[k] == AA_BTN_UPDATE) a->updated_sel = a->sel;
+    if (b[k] == AA_BTN_INSTALL) a->installed_sel = a->sel;
     if (b[k] == AA_BTN_INSTALL || b[k] == AA_BTN_UPDATE) { press_install(a, now); a->confirm = 0; return; }
     aa_ctl_field(a, a->sel - 1, 1, a->target, sizeof a->target);
     if (b[k] == AA_BTN_OPEN) { a->action = AA_ACT_OPEN; a->open = 0; a->card = 0; return; }
     if (!a->confirm) { a->confirm = 1; return; }     /* Remove: the label asks once more */
     a->action = AA_ACT_REMOVE;
+    if (a->from_grid) { a->confirm = 0; return; }    /* the card stays and says how to finish */
     card_back(a);                                    /* a card Apps opened: Apps again, without the app */
 }
 
@@ -387,26 +462,34 @@ static void ring(AaCtl *a, int step) {
         return;
     }
     a->sel += step;
-    if (a->sel < low) a->sel = low;
+    if (step) a->stopping[0] = 0;
     if (a->sel >= rows) a->sel = rows - 1;
+    if (a->sel < low) a->sel = low;
 }
 
 static void open_cmd(AaCtl *a, const char *arg) {
     a->open = 1;
     a->card = 0;
-    a->updated_sel = 0;
+    a->updated_sel = a->installed_sel = 0;
     a->from_apps = 0;
     a->from_home = 0;
+    a->from_grid = 0;
     a->hm.edit = a->hm.card = 0;
     a->tab = 0;
     a->home = !strncmp(arg, "home", 4);
     a->mode = a->home ? AA_MODE_HOME : !strncmp(arg, "apps", 4) ? AA_MODE_APPS : AA_MODE_STORE;
     /* the HMI list opens on its first row and turns no higher: the store starts on its first tab, so both are reached */
     a->sel = a->mode == AA_MODE_STORE && aa_ctl_paired(a) ? -AA_TABS : 0;
+    if (!strncmp(arg, "running", 7)) { to_running(a); return; }   /* a shortcut: Back leads to Apps */
     snprintf(a->want, sizeof a->want, "catalog");    /* apps mode too: the Update buttons need the latest versions */
     if (!strncmp(arg, "apps @", 6) || !strncmp(arg, "home @", 6)) {   /* the HMI list kept row N (Back from an app) */
         int row = (int)strtol(arg + 6, 0, 10), rows = aa_ctl_rows(a);
         a->sel = row < 0 ? 0 : row < rows ? row : rows - 1;
+        return;
+    }
+    if (!strncmp(arg, "store:", 6)) {                /* a tile of the store page: the same card, one level deep */
+        if (store_card(a, arg + 6) && a->card) a->from_grid = 1;
+        a->from_apps = 0;
         return;
     }
     if (strncmp(arg, "apps:", 5)) return;
@@ -421,6 +504,12 @@ static void open_cmd(AaCtl *a, const char *arg) {
 
 static void back_cmd(AaCtl *a) {                     /* the HMI Back key: a card to its tiles, the store to the apps */
     if (a->mode == AA_MODE_HOME) { aa_home_back(&a->hm, &a->sel); return; }
+    if (a->mode == AA_MODE_RUNNING) {                /* to Apps, on the row it opened from */
+        a->mode = AA_MODE_APPS;
+        a->sel = aa_ctl_count(a) + 1;
+        if (!busy(a)) a->status[0] = 0;
+        return;
+    }
     if (back_home(a)) return;
     if (a->card) { card_back(a); return; }
     if (a->mode == AA_MODE_STORE && a->from_apps) { a->mode = back_mode(a); a->from_apps = 0; a->sel = 0; }
@@ -434,7 +523,7 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now) {
     }
     else if (!strcmp(cmd, "back") || !strcmp(cmd, "tapback")) {
         if (!strcmp(cmd, "tapback") && !a->card && !(a->mode == AA_MODE_STORE && a->from_apps)
-            && !(a->mode == AA_MODE_HOME && a->hm.edit) && !a->from_home) {
+            && a->mode != AA_MODE_RUNNING && !(a->mode == AA_MODE_HOME && a->hm.edit) && !a->from_home) {
             a->open = 0;                             /* the header of the first level: the window goes */
             a->action = a->mode == AA_MODE_STORE ? AA_ACT_SETTINGS : AA_ACT_NONE;
         } else back_cmd(a);
@@ -513,7 +602,7 @@ static int model_head(const AaCtl *a, char *out, size_t n) {
 }
 
 static int model_card(const AaCtl *a, char *out, size_t n) {
-    static const char *labels[] = {"Install", "Open", "Update", "Remove", "Back", "Updated"};
+    static const char *labels[] = {"Install", "Open", "Update", "Remove", "Back", "Updated", "Installed"};
     int b[4], nb = aa_ctl_buttons(a, b), k = snprintf(out, n, "buttons");
     for (int i = 0; i < nb && k < (int)n; i++) {
         const char *l = labels[b[i]];
@@ -543,9 +632,28 @@ static int model_home(const AaCtl *a, char *out, size_t n) {
     return k < (int)n ? k : (int)n - 1;
 }
 
+/* Running: "run id name KB percent state" per app, state 0 may be stopped, 1 asks for the second press, 2 stays */
+static int model_running(const AaCtl *a, char *out, size_t n) {
+    char id[33], name[48], kb[16], percent[8];
+    int k = 0;
+#define ADD(...) do { if (k < (int)n) k += snprintf(out + k, n - (size_t)k, __VA_ARGS__); } while (0)
+    ADD("mode\trunning\nview\tlist\nsel\t%d\nfree\t%d\n", a->sel, a->free_mb);
+    for (const char *p = a->running; p && *p; p = next_line(p)) {
+        line_field(p, 0, id, sizeof id);
+        line_field(p, 1, kb, sizeof kb);
+        line_field(p, 2, percent, sizeof percent);
+        aa_ctl_name(a, id, name, sizeof name);
+        ADD("run\t%s\t%s\t%s\t%s\t%d\n", id, name, kb, percent, !stoppable(id) ? 2 : !strcmp(id, a->stopping));
+    }
+    if (a->status[0]) ADD("status\t%s\n", a->status);
+#undef ADD
+    return k < (int)n ? k : (int)n - 1;
+}
+
 int aa_ctl_model(const AaCtl *a, char *out, size_t n) {
     if (!a->open) return snprintf(out, n, "quit\n");
     if (a->mode == AA_MODE_HOME) return model_home(a, out, n);
+    if (a->mode == AA_MODE_RUNNING) return model_running(a, out, n);
     static const char *views[] = {"list", "card", "connect"};
     int k = model_head(a, out, n);
 #define ADD(...) do { if (k < (int)n) k += snprintf(out + k, n - (size_t)k, __VA_ARGS__); } while (0)
@@ -564,4 +672,83 @@ int aa_ctl_model(const AaCtl *a, char *out, size_t n) {
     if (a->error[0]) ADD("error\t%s\n", a->error);
 #undef ADD
     return k;
+}
+
+/* ---- the store page ---- */
+
+typedef struct { char *out; size_t cap, len; } JsonText;     /* len runs past cap when the text does not fit */
+
+static void json_add(JsonText *j, const char *text) {
+    for (; *text; text++, j->len++)
+        if (j->len + 1 < j->cap) j->out[j->len] = *text;
+}
+
+static void json_string(JsonText *j, const char *key, const char *value) {
+    char one[8];
+    json_add(j, "\"");
+    json_add(j, key);
+    json_add(j, "\":\"");
+    for (; *value; value++) {
+        unsigned char c = (unsigned char)*value;
+        if (c < 0x20) snprintf(one, sizeof one, "\\u%04x", c);
+        else snprintf(one, sizeof one, c == '"' || c == '\\' ? "\\%c" : "%c", c);
+        json_add(j, one);
+    }
+    json_add(j, "\"");
+}
+
+static void json_flag(JsonText *j, const char *key, int on) {
+    json_add(j, "\"");
+    json_add(j, key);
+    json_add(j, on ? "\":true," : "\":false,");
+}
+
+static void json_app(JsonText *j, const AaCtl *a, const char *line) {
+    char id[40], text[240], have[24] = "", latest[24];
+    line_field(line, 1, id, sizeof id);
+    const char *mine = local_line(a, id);
+    if (mine) line_field(mine, 4, have, sizeof have);
+    line_field(line, 5, latest, sizeof latest);
+    json_add(j, "{");
+    json_string(j, "id", id);
+    json_add(j, ",");
+    line_field(line, 2, text, sizeof text);
+    json_string(j, "name", text);
+    json_add(j, ",");
+    line_field(line, 3, text, sizeof text);
+    json_string(j, "summary", text);
+    json_add(j, ",");
+    json_string(j, "installed", have);
+    json_add(j, ",");
+    json_string(j, "latest", latest);
+    json_add(j, ",");
+    json_flag(j, "update", mine && aa_version_newer(latest, have));
+    json_add(j, aa_ctl_community(id) ? "\"community\":true}" : "\"community\":false}");
+}
+
+int aa_ctl_store_json(const AaCtl *a, const char *language, char *out, size_t cap) {
+    JsonText j = {out, cap, 0};
+    char number[40];
+    int apps = 0;
+    json_add(&j, "{");
+    json_flag(&j, "paired", aa_ctl_paired(a));
+    json_flag(&j, "known", aa_ctl_known(a));
+    json_flag(&j, "online", a->online);
+    json_flag(&j, "restart", a->restart);
+    json_string(&j, "language", language);
+    json_add(&j, ",");
+    json_string(&j, "status", a->status);
+    json_add(&j, ",");
+    json_string(&j, "error", a->error);
+    snprintf(number, sizeof number, ",\"progress\":%d,\"apps\":[", a->progress);
+    json_add(&j, number);
+    for (const char *p = a->cat; p && *p; p = next_line(p)) {
+        if (strncmp(p, "app\t", 4)) continue;
+        if (apps++) json_add(&j, ",");
+        json_app(&j, a, p);
+    }
+    json_add(&j, "]}\n");
+    if (j.len >= cap) return -1;
+    out[j.len] = 0;
+    return (int)j.len;
 }

@@ -1,0 +1,19 @@
+/* The store page with tiles. The engine on the head unit has flex, but no grid and no gap. */
+html, body { margin: 0; background: #000; color: #fff; font: 26px sans-serif; }
+header { display: flex; align-items: center; height: 64px; padding: 0 24px; }
+h1 { margin: 0 24px 0 0; font-size: 30px; font-weight: normal; white-space: nowrap; }
+#status { flex: 1; margin: 0; color: #98a5a9; font-size: 22px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+#status.error { color: #ff6b5e; }
+button { font: inherit; color: inherit; background: none; border: 3px solid transparent; border-radius: 10px; }
+button:focus { border-color: #ff9d00; background: #2a1c08; outline: none; }
+header button { margin-left: 12px; padding: 6px 20px; border-color: #3a4144; font-size: 24px; white-space: nowrap; }
+main { display: flex; flex-wrap: wrap; padding: 0 12px; }
+main p { width: 100%; margin: 12px; color: #98a5a9; }
+main button { box-sizing: border-box; width: 16.66%; height: 172px; padding: 6px 4px; text-align: center; }
+main svg, .letter { display: block; width: 88px; height: 88px; margin: 0 auto 6px; border-radius: 20px; }
+.letter { background: #22262c; font-size: 48px; line-height: 88px; }
+.name, .state { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { font-size: 24px; }
+.state { height: 26px; color: #98a5a9; font-size: 19px; line-height: 26px; }
+.state.update { color: #ff9d00; }

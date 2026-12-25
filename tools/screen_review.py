@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """screen_review - the App Installer (Deck) screen in the emulator on one picture: idle, then pairing open.
 
-Emulator only. The screen is reached through the menus (the app has no idle poll to open it itself), so the path
-below is by position: English HMI and the plugin set of this repository. No device is paired or forgotten.
+Emulator only. UiLab opens the screen by the plugin name. No device is paired or forgotten.
 
   screen_review.py                 the sheet in work/deck-screen.png
   screen_review.py --out FILE.png
@@ -17,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from nbte.emu import screens                                                # noqa: E402
 
-APP_INSTALLER = ("m", 4, 5, 0)             # main menu > My Vehicle > Apps > App Installer
+APP_INSTALLER = ("app", "Deck")
 PAGES = [
     ("idle", APP_INSTALLER, (screens.TOP,)),
     ("lower half", None, ("wheel:down", "wheel:down", "wheel:down", "wheel:down")),

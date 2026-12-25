@@ -28,6 +28,8 @@
 //                 close, Back and the daemon's aa_nav are handled by nbte::DeckWindow (nbte_deck_window.hpp, the
 //                 same code the Apps plugin uses for its "aa open apps" window). With addapps_view=native: button 715,
 //                 states 720 / 725 with the real rows instead (Deck >= 1.6.21, aa_native.hpp).
+//                 With the store view set to tiles: button 717 (raAction 718) opens a page in Browser, whose Options
+//                 come back through focusEvent 719 -> 740 (Deck >= 1.6.42, store_view.hpp).
 //   hmiState 580  Card for app widgets (Deck >= 1.6.4, T57): Settings (focusEvent 747); a native radiobutton per
 //                 home card (571..576, raAction 581..586, raBoolModel 561..566 = chosen, text 591..596). A press moves
 //                 plugin widgets to that tile (sdk nbte_tilestate.hpp) and saves the name in
@@ -52,8 +54,9 @@
 #include "nbte_hmithread.hpp"
 #include "nbte_tilestate.hpp"
 #include "nbte_config.h"
+#include "nbte_controller.hpp"
 
-#define DECK_APP_VERSION "1.6.40"
+#define DECK_APP_VERSION "1.6.42"
 
 namespace {
 
@@ -499,6 +502,8 @@ const char* const kHomePath = "/var/opt/nbtdeck/home-screen.txt";
 const unsigned kPluginEvent = 0x10b3c1c;
 volatile int g_nextState;
 
+#include "home_back.hpp"
+
 void showCardViews(unsigned mgr);
 void addExtraPads(unsigned mgr);
 extern unsigned g_padMgr, g_cardMgr;
@@ -573,6 +578,7 @@ int cardsOffRequest(void* manager, int state, int a, int b, unsigned from) {
 
 int onStateRequest(void* manager, int state, int a, int b) {
     unsigned caller = reinterpret_cast<unsigned>(__builtin_return_address(0));
+    g_stateRequests++;
     if (!cardsOn()) return cardsOffRequest(manager, state, a, b, caller);
     if (g_padMgr) addExtraPads(g_padMgr);
     if (g_cardsDirty && g_cardMgr) g_cardsDirty = false, addExtraPads(g_cardMgr);
@@ -1707,35 +1713,67 @@ struct TitleString {
 TitleString* g_title;
 unsigned g_titleObservable;
 
-void appsTitle(bool on) {
-    if (on == (g_title != 0)) return;
-    static const unsigned trigger = 0x2107bc;  // CGfxDataObservable::trigger() const, PLT
+static const unsigned kVariant = 0x378eaa4, kVariantBase2 = 0x378ead0;      // vtable pointers of CHmiGfxVariant
+static const unsigned kResourceType = 0x3858284, kLiteralType = 0x38584e0;  // its value: a resource handle, a string
+static const unsigned kTrigger = 0x2107bc;  // CGfxDataObservable::trigger() const, PLT
+
+bool triggerKnown() {
     static const unsigned instructions[] = {0xe28fc636, 0xe28cca24, 0xe5bcf38c};
-    if (!nbte::objectAlive(trigger, instructions, 3)) {
+    return nbte::objectAlive(kTrigger, instructions, 3);
+}
+
+/* The one live variant with this type and value (and observable, unless 0), or 0 when there is none or several. */
+unsigned* headerVariant(unsigned type, unsigned value, unsigned observable, const char* what) {
+    const unsigned match[] = {kVariant, type, value};
+    unsigned hits[8];
+    unsigned n = nbte::findObjects(match, 3, hits, 8);
+    unsigned* found = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned* v = reinterpret_cast<unsigned*>(hits[i]);
+        if (v == match || v[4] != kVariantBase2 || !v[3] || (v[3] & 3)) continue;   // match: the search key itself
+        if (observable && v[3] != observable) continue;
+        if (found) {
+            alog("%s: ambiguous binding", what);
+            return 0;
+        }
+        found = v;
+    }
+    if (!found) alog("%s: no binding or other firmware", what);
+    return found;
+}
+
+void setVariant(unsigned* v, unsigned type, unsigned value) {
+    v[1] = type;
+    v[2] = value;
+    reinterpret_cast<void (*)(unsigned)>(kTrigger)(v[3]);
+}
+
+/* The white icon before the title: the firmware's own "apps" picture (START_MAIN_PADS_ENT_APP, 1753) instead of the
+ * telephone (START_MAIN_PADS_COM_TITLEBUTTON, 1883). Both are resource handles, only the number changes. */
+void appsIcon(bool on) {
+    static const unsigned kTelephone = 0x5000075b, kApps = 0x500006d9;
+    static unsigned observable;
+    if (on == (observable != 0)) return;
+    unsigned* icon = headerVariant(kResourceType, on ? kTelephone : kApps, observable, "tile icon");
+    observable = on && icon ? icon[3] : 0;
+    if (!icon) return;
+    setVariant(icon, kResourceType, on ? kApps : kTelephone);
+    alog("tile icon: %s", on ? "apps" : "restored");
+}
+
+void appsTitle(bool on) {
+    if (!triggerKnown()) {
         alog("tile title: other firmware");
         return;
     }
-    const unsigned resource = 0x3858284, literal = 0x38584e0, handle = 0x20010610;
-    const unsigned match[] = {0x378eaa4, on ? resource : literal,
-                              on ? handle : reinterpret_cast<unsigned>(g_title->text)};
-    // Scan again on unload in case the layout was destroyed. Ignore the search key itself.
-    unsigned hits[8];
-    unsigned n = nbte::findObjects(match, 3, hits, 8);
-    unsigned* title = 0;
-    for (unsigned i = 0; i < n; ++i) {
-        unsigned* v = reinterpret_cast<unsigned*>(hits[i]);
-        if (v == match || v[4] != 0x378ead0 || !v[3] || (v[3] & 3)) continue;
-        if (!on && v[3] != g_titleObservable) continue;
-        if (title) {
-            alog("tile title: ambiguous binding");
-            return;
-        }
-        title = v;
-    }
-    if (!title) {
-        alog("tile title: no binding or other firmware");
-        return;
-    }
+    appsIcon(on);
+    if (on == (g_title != 0)) return;
+    const unsigned handle = 0x20010610;
+    // Scan again on unload in case the layout was destroyed.
+    unsigned* title = on ? headerVariant(kResourceType, handle, 0, "tile title")
+                         : headerVariant(kLiteralType, reinterpret_cast<unsigned>(g_title->text), g_titleObservable,
+                                         "tile title");
+    if (!title) return;
     TitleString* old = g_title;
     if (on) {
         const TitleString apps = {4, 4, -1, {'A', 'p', 'p', 's', 0}};
@@ -1746,9 +1784,7 @@ void appsTitle(bool on) {
     } else {
         g_title = 0;
     }
-    title[1] = on ? literal : resource;
-    title[2] = on ? reinterpret_cast<unsigned>(g_title->text) : handle;
-    reinterpret_cast<void (*)(unsigned)>(trigger)(title[3]);
+    setVariant(title, on ? kLiteralType : kResourceType, on ? reinterpret_cast<unsigned>(g_title->text) : handle);
     if (old) free(old);
     alog("tile title: %s", on ? "Apps" : "restored");
 }
@@ -1777,25 +1813,22 @@ const char* cardName(unsigned state);
 /* The titles of the new cards: their layouts carry text id kCardTitleBase + k; each title variant found with it
  * (one per carousel widget) gets the card's name as a literal, like appsTitle; a later change of name swaps it. */
 void cardTitles() {
-    static const unsigned trigger = 0x2107bc;
-    static const unsigned instructions[] = {0xe28fc636, 0xe28cca24, 0xe5bcf38c};
     static TitleString* names[kMaxPads];
     static unsigned* found[kMaxPads][4];
     static unsigned count[kMaxPads], tick;
-    if (++tick % 4 != 1 || !nbte::objectAlive(trigger, instructions, 3)) return;
-    const unsigned resource = 0x3858284, literal = 0x38584e0;
+    if (++tick % 4 != 1 || !triggerKnown()) return;
     for (unsigned k = 0; k < kNewCards; k++) {
         if (!g_pads[k].ctrl) continue;
         char name[48];
         unsigned variant = cardVariant(kFirstPad + k);
         if (variant == kNoVariant) continue;
         nbte::cardTitleNow(g_decls[variant], name, sizeof name);   // its live title, else the card name
-        const unsigned match[] = {0x378eaa4, resource, 0x20000000u | (kCardTitleBase + k)};
+        const unsigned match[] = {kVariant, kResourceType, 0x20000000u | (kCardTitleBase + k)};
         unsigned hits[8], n = nbte::findObjects(match, 3, hits, 8);
         bool fresh = false;
         for (unsigned i = 0; i < n && count[k] < 4; i++) {
             unsigned* v = reinterpret_cast<unsigned*>(hits[i]);
-            if (v == match || v[4] != 0x378ead0 || !v[3] || (v[3] & 3)) continue;
+            if (v == match || v[4] != kVariantBase2 || !v[3] || (v[3] & 3)) continue;
             found[k][count[k]++] = v, fresh = true;
         }
         bool same = names[k] && names[k]->length == strlen(name);   // ASCII names: a length change is enough
@@ -1806,11 +1839,10 @@ void cardTitles() {
         unsigned live = 0;
         for (unsigned i = 0; i < count[k]; i++) {
             unsigned* v = found[k][i];
-            if (v[0] != 0x378eaa4 || (v[1] != resource && v[1] != literal)) continue;
-            if (v[1] == literal && v[2] != reinterpret_cast<unsigned>(names[k] ? names[k]->text : 0) &&
+            if (v[0] != kVariant || (v[1] != kResourceType && v[1] != kLiteralType)) continue;
+            if (v[1] == kLiteralType && v[2] != reinterpret_cast<unsigned>(names[k] ? names[k]->text : 0) &&
                 v[2] != reinterpret_cast<unsigned>(t->text)) continue;
-            v[1] = literal, v[2] = reinterpret_cast<unsigned>(t->text);
-            reinterpret_cast<void (*)(unsigned)>(trigger)(v[3]);
+            setVariant(v, kLiteralType, reinterpret_cast<unsigned>(t->text));
             found[k][live++] = v;
         }
         count[k] = live;
@@ -1991,6 +2023,7 @@ bool onQueueShown(void*, const bmw::Parcel& p) { bool on = false; p.readBool(on)
 bool onAaCardShown(void*, const bmw::Parcel& p) { aaShown(1, p); return true; }
 
 #include "aa_native.hpp"
+#include "store_view.hpp"
 #include "settings_list.hpp"
 
 void aaNavPoll(bmw::PluginApp* app) {
@@ -2024,12 +2057,14 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
+    g_polling = false;                           // a hot reload keeps the statics, not the posted poll
     addAction(self, kActPair, &onPair);
     addAction(self, kActApprove, &onApprove);
     addAction(self, kActCancelTransfer, &onCancelTransfer);
     addAction(self, kActDeny, &onDeny);
     addAction(self, kActNotifyOpen, &onNotifyOpen);
     addAction(self, 743, &onSettingsPress);
+    addAction(self, kActTiles, &onTiles);
     addAction(self, 744, &onSettingsSelect);
     bmw::ActionDelegate settings;
     settings.object = self;
@@ -2090,6 +2125,7 @@ bool appOnInit(bmw::PluginApp* self) {
     bool ok = self->onInit();
     nbte::deckFind();
     g_native = nbte::deckNativeView();
+    loadStoreView();
     showNativeButton(self);
     showLanguage();
     if (nbte::deckPid()) sendCmd("aa close");   // a new HMI: an Add apps window of the last one must not stay up
@@ -2109,6 +2145,7 @@ bool appOnInit(bmw::PluginApp* self) {
     logPadManager();
     retryCards();
     startWatch(self);
+    startHomeBack(self);
     alog("onInit -> %d, server %s", (int)ok, nbte::deckServer().exe[0] ? nbte::deckServer().exe : "(missing)");
     return ok;
 }
@@ -2121,10 +2158,13 @@ void appOnError(bmw::PluginApp*, unsigned code, const bmw::BasicString<char>& te
 void appOnFinalize(bmw::PluginApp* self) {
     alog("onFinalize");
     g_live = 0;
+    g_queueRows = 99;                            // a hot reload keeps statics but the new screen shows every row
+    g_shown[0] = 0;
     // The vtable slot must not point into this plugin once it is unloaded: a later tap would jump into freed code.
     if (g_tile && nbte::tileTap(nbte::kHomeTiles[g_tile].state))
         nbte::tileTapPatch(nbte::kHomeTiles[g_tile].state, 0, &logLine);
     appsTitle(false);
+    stopHomeBack();
     hookStateRequest(false);
     hookSetActivePad(false);
     nbte::hmiThreadRemove(&hmiThreadLogLine);
@@ -2166,6 +2206,9 @@ void destroyApp(void* app) {
 NBTE_OPEN_SCREEN(g_live, 60)
 
 // Home in Apps (T57): the stock section the next request from a plugin event becomes (onStateRequest).
+// The store page with tiles asks for a card, the list or Settings (store_view.hpp).
+extern "C" __attribute__((visibility("default"))) void nbte_open_card() { openAskedCard(); }
+
 extern "C" __attribute__((visibility("default"))) void nbte_next_state(int state) { g_nextState = state; }
 
 extern "C" __attribute__((visibility("default"))) PluginAppInfo pluginAppInfo = {

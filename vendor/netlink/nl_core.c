@@ -488,9 +488,19 @@ static void fit_row(char *line) {
     line[n] = 0;
 }
 
+enum { L_STATE, L_LOCAL, L_PUBLIC, L_DNS, L_PLACE, L_COORDS, L_WEATHER, L_WIND, L_WIFI, L_PASS, L_LAST };
+
+/* The "Network" and "Location and weather" screens have only these lines: before the first result they say why
+ * there is nothing to see instead of opening empty. */
+static void explain_empty_screens(char l[NL_SCREEN_LINES][200], int phase) {
+    const char *why = phase == 1 ? "Checking..." : "Not checked yet: press Check now";
+    if (!l[L_LOCAL][0] && !l[L_PUBLIC][0] && !l[L_DNS][0] && !l[L_WIFI][0])
+        snprintf(l[L_LOCAL], sizeof l[0], "%s", why);
+    if (!l[L_PLACE][0] && !l[L_WEATHER][0]) snprintf(l[L_PLACE], sizeof l[0], "%s", why);
+}
+
 int nl_screen(const NlState *s, char *out, int cap) {
     char l[NL_SCREEN_LINES][200], a[16], b[16];
-    enum { L_STATE, L_LOCAL, L_PUBLIC, L_DNS, L_PLACE, L_COORDS, L_WEATHER, L_WIND, L_WIFI, L_PASS, L_LAST };
     memset(l, 0, sizeof l);
     if (s->phase == 0) snprintf(l[L_STATE], sizeof l[0], "Internet: not checked yet");
     else if (s->online) {
@@ -553,6 +563,7 @@ int nl_screen(const NlState *s, char *out, int cap) {
         snprintf(l[L_PASS], sizeof l[0], "Password: %s", s->wifi_pass);
         if (strlen(l[L_PASS]) > NL_SCREEN_COLUMNS) snprintf(l[L_PASS], sizeof l[0], "%s", s->wifi_pass);
     } else if (s->wifi_ssid[0]) snprintf(l[L_PASS], sizeof l[0], "Password: not found yet");
+    explain_empty_screens(l, s->phase);
     for (int i = 0; i < NL_SCREEN_LINES; i++) fit_row(l[i]);
 
     int n = 0;

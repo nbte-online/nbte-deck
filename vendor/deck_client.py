@@ -537,7 +537,7 @@ def pack(app_dir, name=None, version=None):
         pb = rel.encode()
         out += struct.pack("<HHI", len(pb), mode, len(data)) + hashlib.sha256(data).digest() + pb + data
     if len(out) > MAX_PKG:
-        raise DeckError("package %d bytes > 16 MB" % len(out))
+        raise DeckError("package %d bytes > %d MB" % (len(out), MAX_PKG >> 20))
     return name, version, bytes(out), len(entries)
 
 
@@ -656,9 +656,10 @@ def cmd_install(a):
         name, version, blob, count = pack(a.src, a.name, a.version)
     else:
         blob = _read(a.src)
-        (name, version), count = read_pkg_name(blob), "?"
+        (name, version), count = read_pkg_name(blob), None
     sha = hashlib.sha256(blob).digest()
-    say("%s %s: %d bytes, %s files, sha256 %s" % (name, version, len(blob), count, sha.hex()[:16]))
+    files = "" if count is None else "%d files, " % count   # a packed file does not say how many it holds
+    say("%s %s: %d bytes, %ssha256 %s" % (name, version, len(blob), files, sha.hex()[:16]))
     link = session(a)
     st, body = link.call(BEGIN, struct.pack("<I", len(blob)) + sha + name.encode())
     if st != OK:

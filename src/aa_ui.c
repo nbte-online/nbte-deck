@@ -3,6 +3,7 @@
 #include "aa_icons.h"
 #include "aa_version.h"
 #include "aa_lang.h"
+#include "nbte_theme.h"
 
 #ifdef QNX_TARGET
 #include "qnxmini.h"
@@ -15,8 +16,9 @@
 #define C_TEXT NBTE_RGB(242, 242, 242)
 #define C_MUTED NBTE_RGB(185, 178, 164)
 #define C_LINE NBTE_RGB(74, 77, 82)
-#define C_BLUE NBTE_RGB(43, 149, 255)
-#define C_LINK NBTE_RGB(127, 191, 255)
+#define C_BLUE nbte_theme_accent(NBTE_RGB(43, 149, 255))
+#define C_GLOW(alpha) ((nbte_theme_accent(NBTE_RGB(30, 143, 255)) & 0xffffff00u) | (alpha))
+#define C_LINK nbte_theme_accent(NBTE_RGB(127, 191, 255))
 #define C_OK NBTE_RGB(127, 207, 162)
 #define C_WARN NBTE_RGB(227, 169, 72)
 #define C_ERR NBTE_RGB(242, 139, 130)
@@ -52,7 +54,7 @@ static void frame(NbteCanvas *c, int x, int y, int w, int h, NbteColor color) {
 static void focus_bar(NbteCanvas *c, int x, int y, int h) {
     int g = U(c, 8);
     for (int i = g; i > 0; i--) nbte_fill_round_rect(c, x - i, y - i / 2, U(c, 4) + 2 * i, h + i, U(c, 3) + i,
-                                                      NBTE_RGBA(30, 143, 255, 10));
+                                                      C_GLOW(10));
     nbte_fill_round_rect(c, x, y, U(c, 4), h, U(c, 2), C_BLUE);
 }
 
@@ -83,11 +85,22 @@ static void text_fit(NbteCanvas *c, NbteFont *f, int x, int y, const char *s, in
     text(c, f, x, y, buf, size, col);
 }
 
+/* OWN without a theme, else the theme's accent at PERCENT of its brightness. */
+static NbteColor themed(NbteColor own, int percent) {
+    NbteColor accent = nbte_theme_accent(0);
+    return accent ? mix(NBTE_RGB(0, 0, 0), accent, percent, 100) : own;
+}
+
 static void button(NbteCanvas *c, NbteFont *f, int x, int y, int w, const char *label, int primary, int focused) {
     int h = U(c, 52);
-    if (focused) for (int i = U(c, 8); i > 0; i--) nbte_fill_rect(c, x - i, y - i, w + 2 * i, h + 2 * i, NBTE_RGBA(30, 143, 255, 9));
-    if (primary) { vgrad(c, x, y, w, h, NBTE_RGB(44, 141, 240), NBTE_RGB(20, 98, 194)); frame(c, x, y, w, h, NBTE_RGB(74, 165, 255)); }
-    else { vgrad(c, x, y, w, h, NBTE_RGB(53, 55, 59), NBTE_RGB(32, 34, 37)); frame(c, x, y, w, h, focused ? C_BLUE : C_LINE); }
+    if (focused) for (int i = U(c, 8); i > 0; i--) nbte_fill_rect(c, x - i, y - i, w + 2 * i, h + 2 * i, C_GLOW(9));
+    if (primary) {
+        vgrad(c, x, y, w, h, themed(NBTE_RGB(44, 141, 240), 80), themed(NBTE_RGB(20, 98, 194), 60));
+        frame(c, x, y, w, h, themed(NBTE_RGB(74, 165, 255), 100));
+    } else {
+        vgrad(c, x, y, w, h, NBTE_RGB(53, 55, 59), NBTE_RGB(32, 34, 37));
+        frame(c, x, y, w, h, focused ? C_BLUE : C_LINE);
+    }
     if (focused) frame(c, x - 1, y - 1, w + 2, h + 2, primary ? NBTE_RGB(160, 210, 255) : C_BLUE);
     int tw = text_w(c, f, label, 24);
     text(c, f, x + (w - tw) / 2, y + h / 2 + U(c, 9), label, 24, NBTE_RGB(255, 255, 255));
@@ -123,9 +136,9 @@ static void tabs(NbteCanvas *c, NbteFont *f, const AaModel *m) {
         int x, y, w, h, shown = i == m->tab, focused = m->sel == i - m->ntabs;
         tab_rect(c, i, &x, &y, &w, &h);
         if (focused) for (int g = U(c, 8); g > 0; g--) nbte_fill_round_rect(c, x - g, y - g, w + 2 * g, h + 2 * g,
-                                                                          h / 2 + g, NBTE_RGBA(30, 143, 255, 9));
+                                                                          h / 2 + g, C_GLOW(9));
         if (focused) nbte_fill_round_rect(c, x - 2, y - 2, w + 4, h + 4, h / 2 + 2, C_BLUE);
-        nbte_fill_round_rect(c, x, y, w, h, h / 2, shown ? NBTE_RGB(20, 52, 92) : NBTE_RGB(30, 32, 35));
+        nbte_fill_round_rect(c, x, y, w, h, h / 2, shown ? themed(NBTE_RGB(20, 52, 92), 35) : NBTE_RGB(30, 32, 35));
         int tw = text_w(c, f, m->tabs[i], 21);
         text(c, f, x + (w - tw) / 2, y + h / 2 + U(c, 8), m->tabs[i], 21,
              shown || focused ? NBTE_RGB(255, 255, 255) : C_MUTED);
@@ -135,7 +148,7 @@ static void tabs(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     int x, y, w, h, focused = m->sel == 0;
     tab_rect(c, m->ntabs, &x, &y, &w, &h);
     int r = h / 2, cx = x + r, cy = y + r;
-    if (focused) for (int g = U(c, 8); g > 0; g--) nbte_disc(c, cx, cy, r + g, NBTE_RGBA(30, 143, 255, 9));
+    if (focused) for (int g = U(c, 8); g > 0; g--) nbte_disc(c, cx, cy, r + g, C_GLOW(9));
     if (focused) nbte_disc(c, cx, cy, r + 2, C_BLUE);
     nbte_disc(c, cx, cy, r, NBTE_RGB(30, 32, 35));
     const AaIcon *ic = icon_of("_settings");
@@ -196,6 +209,11 @@ static void lead_row(NbteCanvas *c, NbteFont *f, const AaModel *m, int y, int se
     text(c, f, U(c, 36), y + U(c, 60), aa_lead_note(m), 19, C_MUTED);
 }
 
+static void running_row(NbteCanvas *c, NbteFont *f, int y, int sel) {
+    text(c, f, U(c, 36), y + U(c, 32), "Running", 27, sel ? NBTE_RGB(255, 255, 255) : C_LINK);
+    text(c, f, U(c, 36), y + U(c, 60), "Memory and CPU of your apps, stop one", 19, C_MUTED);
+}
+
 /* the last row once something was installed here: one restart for all of them */
 static void restart_row(NbteCanvas *c, NbteFont *f, const AaModel *m, int y, int sel) {
     text(c, f, U(c, 36), y + U(c, 32), m->restart == 2 ? "Restarting iDrive..." : "Restart iDrive now", 27,
@@ -221,12 +239,13 @@ static void list_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     int top = U(c, 96), rh = U(c, 76), rows = aa_rows_visible(c->h), first = 0, skip = aa_lead_up(m);   /* aa_hit too */
     if (m->sel - skip >= rows) first = m->sel - skip - rows + 1;
     first += skip;
-    int total = 1 + m->napps + (m->restart ? 1 : 0);
+    int total = aa_rows_total(m);
     for (int r = 0; r < rows && first + r < total; r++) {
         int y = top + r * rh, sel = first + r == m->sel;
-        if (sel) { hfade(c, 0, y, c->w * 2 / 3, rh - U(c, 4), NBTE_RGB(30, 143, 255), 44); focus_bar(c, 0, y + U(c, 8), rh - U(c, 20)); }
+        if (sel) { hfade(c, 0, y, c->w * 2 / 3, rh - U(c, 4), C_GLOW(255), 44); focus_bar(c, 0, y + U(c, 8), rh - U(c, 20)); }
         if (first + r == 0) { lead_row(c, f, m, y, sel); continue; }
-        if (first + r == m->napps + 1) { restart_row(c, f, m, y, sel); continue; }
+        if (first + r == aa_running_row(m)) { running_row(c, f, y, sel); continue; }
+        if (first + r == aa_restart_row(m)) { restart_row(c, f, m, y, sel); continue; }
         const AaApp *a = &m->apps[first + r - 1];
         char st[48];
         NbteColor sc;
@@ -240,6 +259,28 @@ static void list_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     }
     if (!m->napps && first == skip) text(c, f, U(c, 36), top + (skip ? 0 : rh) + U(c, 40), aa_empty_text(m), 24, C_MUTED);
     scrollbar(c, top, c->h - U(c, 16), first - skip, rows, total - skip);
+}
+
+/* The running apps: name, memory and load; below them what a press does, or how the last stop ended. */
+static void running_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
+    header(c, f, m, aa_title(m));
+    int top = U(c, 96), rh = U(c, 76), rows = aa_rows_visible(c->h), first = m->sel >= rows ? m->sel - rows + 1 : 0;
+    for (int r = 0; r < rows && first + r < m->napps; r++) {      /* hit_tiles mirrors it */
+        int y = top + r * rh, sel = first + r == m->sel;
+        const AaApp *a = &m->apps[first + r];
+        char line[120];
+        if (sel) {
+            hfade(c, 0, y, c->w * 2 / 3, rh - U(c, 4), C_GLOW(255), 44);
+            focus_bar(c, 0, y + U(c, 8), rh - U(c, 20));
+        }
+        aa_run_line(a, line, sizeof line);
+        text_fit(c, f, U(c, 36), y + U(c, 44), line, 27,
+                 a->run_state == 1 ? C_WARN : sel ? NBTE_RGB(255, 255, 255) : C_TEXT, c->w - U(c, 110));
+        nbte_fill_rect(c, U(c, 36), y + rh - 1, c->w - U(c, 72), 1, NBTE_RGBA(74, 77, 82, 120));
+    }
+    const char *foot = !m->napps ? aa_empty_text(m) : m->status[0] ? m->status : "Press an app to stop it";
+    text_fit(c, f, U(c, 36), c->h - U(c, 18), foot, 20, C_MUTED, c->w - U(c, 110));
+    scrollbar(c, top, c->h - U(c, 60), first, rows, m->napps);
 }
 
 /* ---- grid ---- */
@@ -380,7 +421,7 @@ static void tile_box(NbteCanvas *c, int x, int y, int w, int h, int focused) {
     int rad = U(c, 14);
     if (!focused) { nbte_fill_round_rect(c, x, y, w, h, rad, NBTE_RGBA(255, 255, 255, 7)); return; }
     for (int i = U(c, 10); i > 0; i--) nbte_fill_round_rect(c, x - i, y - i, w + 2 * i, h + 2 * i, rad + i,
-                                                           NBTE_RGBA(30, 143, 255, 7));
+                                                           C_GLOW(7));
     nbte_fill_round_rect(c, x - 2, y - 2, w + 4, h + 4, rad + 2, C_BLUE);
     nbte_fill_round_rect(c, x, y, w, h, rad, NBTE_RGB(16, 30, 48));
     vgrad(c, x + rad, y + 1, w - 2 * rad, U(c, 3), NBTE_RGB(60, 130, 210), NBTE_RGB(16, 30, 48));
@@ -397,7 +438,13 @@ static void tile(NbteCanvas *c, NbteFont *f, const AaModel *m, int index, int x,
         if (ic) { icon_box(c, ix, iy, s, rgb24(ic->c0), rgb24(ic->c1)); glyph(c, ix, iy, s, ic->glyph); }
         name = aa_lead_name(m), state = aa_lead_note(m);
         sc = aa_connect_lead(m) ? C_LINK : C_MUTED;
-    } else if (index == m->napps + 1) {
+    } else if (index == aa_running_row(m)) {
+        const AaIcon *ic = icon_of("_status");
+        if (ic) { icon_box(c, ix, iy, s, rgb24(ic->c0), rgb24(ic->c1)); glyph(c, ix, iy, s, ic->glyph); }
+        name = "Running";
+        state = "Memory, CPU, stop";
+        sc = C_MUTED;
+    } else if (index == aa_restart_row(m)) {
         const AaIcon *ic = icon_of("_restart");
         if (ic) { icon_box(c, ix, iy, s, rgb24(ic->c0), rgb24(ic->c1)); glyph(c, ix, iy, s, ic->glyph); }
         name = m->restart == 2 ? "Restarting..." : "Restart iDrive";
@@ -424,7 +471,7 @@ static void grid_view(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     header(c, f, m, aa_title(m));
     int cols = aa_grid_cols(c->w, c->h), rows = aa_grid_rows(c->h), margin = U(c, 36), top = U(c, 96);
     int skip = aa_lead_up(m), tw = (c->w - 2 * margin) / cols, th = U(c, 216);
-    int total = 1 + m->napps + (m->restart ? 1 : 0) - skip, q = m->sel - skip;   /* aa_hit mirrors it */
+    int total = aa_rows_total(m) - skip, q = m->sel - skip;   /* aa_hit mirrors it */
     int first = q > 0 && q / cols >= rows ? q / cols - rows + 1 : 0, last_row = total ? (total - 1) / cols : 0;
     for (int r = 0; r < rows; r++)
         for (int k = 0; k < cols; k++) {
@@ -554,6 +601,7 @@ void aa_draw(NbteCanvas *c, NbteFont *f, const AaModel *m) {
     background(c);
     if (m->card == 2) connect_view(c, f, m);
     else if (m->card && m->sel >= 1 && m->sel <= m->napps) card_view(c, f, m);
+    else if (m->apps_mode == AA_LIST_RUNNING) running_view(c, f, m);
     else if (m->list) list_view(c, f, m);
     else grid_view(c, f, m);
 }
@@ -563,9 +611,9 @@ void aa_draw(NbteCanvas *c, NbteFont *f, const AaModel *m) {
 static int inside(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; }
 
 static int hit_tiles(const NbteCanvas *c, const AaModel *m, int x, int y, int *index) {
-    int skip = aa_lead_up(m), total = 1 + m->napps + (m->restart ? 1 : 0) - skip, q = m->sel - skip;
+    int skip = aa_lead_up(m), total = aa_rows_total(m) - skip, q = m->sel - skip;
     int margin = U(c, 36), top = U(c, 96);
-    if (m->list) {                                    /* as list_view */
+    if (m->list || m->apps_mode == AA_LIST_RUNNING) { /* as list_view, running_view */
         int rh = U(c, 76), rows = aa_rows_visible(c->h), first = q >= rows ? q - rows + 1 : 0, r;
         if (y < top || (r = (y - top) / rh) >= rows || first + r >= total) return AA_HIT_NONE;
         *index = first + r + skip;

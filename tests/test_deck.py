@@ -36,7 +36,7 @@ class SettingsTest(unittest.TestCase):
         states = xml.find("pluginApp/hmiStates")
         main = states.find("hmiState[@id='650']/components")
         buttons = {b.get("id") for b in main.findall("button")}
-        self.assertEqual(buttons, {"687", "681", "682", "679", "688", "715", "683", "745"})
+        self.assertEqual(buttons, {"687", "681", "682", "679", "688", "715", "717", "683", "745"})
         settings = states.find("hmiState[@id='740']")
         self.assertEqual(settings.get("parentId"), "650")
         rows = settings.find("components/list")
@@ -384,6 +384,39 @@ class DeckTest(unittest.TestCase):
         self.assertNotIn("Pairing open", self.screen.text())
         self.assertNotIn("Web code", self.screen.text())
 
+    def fake_loader(self, status):
+        """A stand-in for hudsend in the Deck folder: writes its arguments down and ends with the given status."""
+        calls = os.path.join(self.tmp, "loads")
+        tool = os.path.join(self.plugins, "Deck", "hudsend")
+        os.makedirs(os.path.dirname(tool), exist_ok=True)
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\necho \"$@\" >> '%s'\nexit %d\n" % (calls, status))
+        os.chmod(tool, 0o755)
+        return calls
+
+    def test_new_app_is_loaded_without_a_restart(self):
+        """hot_load=1: a new app is loaded by the running HMI; its update, and a load that failed, need a restart."""
+        self.pair()
+        calls = self.fake_loader(0)
+        self.restart_daemon("hot_load=1\n")
+        rc, out = self.install(self.make_app("TestApp", "1.0"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ready to use", out)
+        self.assertEqual(open(calls).read().split(), ["-f", "CF", "1:C32:000101" + b"TestApp".hex() + "0001"])
+        rc, out = self.install(self.make_app("TestApp", "1.1"))
+        self.assertIn("restart iDrive", out)
+        self.fake_loader(3)
+        rc, out = self.install(self.make_app("Other", "1.0"))
+        self.assertIn("restart iDrive", out)
+        self.assertEqual(len(open(calls).read().splitlines()), 2, "the update was not loaded")
+
+    def test_loading_is_off_by_default(self):
+        self.pair()
+        calls = self.fake_loader(0)
+        rc, out = self.install(self.make_app("TestApp", "1.0"))
+        self.assertIn("restart iDrive", out)
+        self.assertFalse(os.path.exists(calls))
+
     def test_denied_install_changes_nothing(self):
         self.pair()
         self.install(self.make_app("TestApp", "1.0"))
@@ -455,7 +488,7 @@ class DeckTest(unittest.TestCase):
         exe = os.path.join(self.tmp, "timers")
         subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-D_DARWIN_C_SOURCE", "-Ivendor/nbte/c", "-Isrc",
                         "tests/transfer_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/aa_lang.c", "src/aa_model.c",
-                        "src/ndk_crypto.c",
+                        "src/aa_procs.c", "src/ndk_crypto.c",
                         "vendor/netlink/nl_core.c", "-o", exe], cwd=DECK, check=True)
         subprocess.run([exe], cwd=self.tmp, check=True)
 
@@ -863,8 +896,19 @@ class AddAppsScreen(unittest.TestCase):
         with open(gen_icons.DEFAULT_JS, encoding="utf-8") as f:
             apps = gen_icons.read_apps(f.read())
         with open(os.path.join(DECK, "src", "aa_icons.h"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), gen_icons.render(apps + gen_icons.EXTRA),
-                             "src/aa_icons.h is stale: run python3 tools/gen_icons.py")
+            header = f.read()
+        self.assertEqual(header, gen_icons.render(gen_icons.keep_numbers(apps + gen_icons.EXTRA, header)),
+                         "src/aa_icons.h is stale: run python3 tools/gen_icons.py")
+        with open(os.path.join(DECK, "res", "store-icons.js"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), gen_icons.render_page(apps), "res/store-icons.js is stale: the same tool")
+
+    def test_new_icon_goes_to_the_end_of_the_table(self):
+        """An icon's place is its ImageID: Apps and App Installer of different releases share the numbers."""
+        sys.path.insert(0, os.path.join(DECK, "tools"))
+        import gen_icons
+        header = '    {"Deck", 0x1, 0x2, X},\n    {"_store", 0x1, 0x2, X},\n'
+        icons = [("Deck",), ("NewApp",), ("_store",)]
+        self.assertEqual(gen_icons.keep_numbers(icons, header), [("Deck",), ("_store",), ("NewApp",)])
 
 
 if __name__ == "__main__":
