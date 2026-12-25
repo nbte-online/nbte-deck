@@ -84,6 +84,7 @@ static const AaWord RU[] = {
     /* deck-qnx statuses */
     {"Asking your account for it...", "Запрос в аккаунт..."},
     {"Busy with another request, try again", "Занято другим запросом, попробуйте ещё раз"},
+    {"Removed %s", "%s удалено"},
     {"Removed %s. Restart iDrive (the last item) to finish",
      "%s удалено. Перезапустите iDrive (последний пункт), чтобы закончить"},
     {"Downloading %s", "Загрузка %s"},

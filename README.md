@@ -34,6 +34,10 @@ within five seconds. Pair new device is also on the main screen.
   name and a status per app, shown by the Browser app; a press opens the same native card, which does the work. The
   Options button on the page leads to Settings. Without Browser or its engine Add apps stays a list. The choice is
   kept in `/var/opt/nbtdeck/store-view.txt`.
+- A USB keyboard can type into the text fields of iDrive: `usb_keyboard=1` in `/var/opt/nbtdeck/deck.conf`, then restart
+  iDrive (1.6.45, off by default). Backspace deletes one character, Ctrl+Backspace all, Enter is OK. The keyboard is read
+  only while a text field is on screen, and the field stays locked while driving, as with the knob. What you type is
+  never logged. Tried only in the emulator so far, with a letter field; phone and navigation fields wait for the car.
 - A new app can start without a restart: `hot_load=1` in `/var/opt/nbtdeck/deck.conf` (1.6.42, off by default). Deck
   then asks the running HMI to load it, with its own message PluginLoad sent by `hudsend`, and the card offers Open at
   once. Only an app this HMI has not loaded since the start is loaded so; an update, a removal, or a load that failed or
@@ -79,6 +83,7 @@ within five seconds. Pair new device is also on the main screen.
 - `Deck.manifest` registers the plugin with the HMI.
 - `nbtapp.ini` describes the app and `version.txt` gives the package version (1.6.37).
 - `deck-qnx` handles requests and `addapps-qnx` draws the optional overlay.
+- `keyboard-qnx` reads the USB keyboard while a text field is open (`usb_keyboard=1`).
 - `deck.defaults.conf` supplies defaults.
 - `Deck_ALL_Images.zip` and `Deck_ALL_Texts.zip` hold icons and button labels.
 

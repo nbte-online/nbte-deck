@@ -508,6 +508,12 @@ class DeckTest(unittest.TestCase):
                         "vendor/netlink/nl_core.c", "-o", exe], cwd=DECK, check=True)
         subprocess.run([exe], cwd=self.tmp, check=True)
 
+    def test_speller_keys(self):
+        exe = os.path.join(self.tmp, "speller_keys")
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ivendor/nbte/c", "-Isrc",
+                        "tests/speller_key_host.c", "-o", exe], cwd=DECK, check=True)
+        subprocess.run([exe], cwd=self.tmp, check=True)
+
     def test_cancel_transfer(self):
         self.pair()
         link = self.raw_session()

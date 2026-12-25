@@ -57,7 +57,10 @@
 #include "nbte_controller.hpp"
 #include "nbte_vehicle_cds.hpp"
 
-#define DECK_APP_VERSION "1.6.44"
+extern "C" int pthread_self();                   // nbte_speller.hpp asks which thread shows the field
+#include "nbte_speller.hpp"
+
+#define DECK_APP_VERSION "1.6.45"
 
 namespace {
 
@@ -235,9 +238,9 @@ void* g_watchVtbl[5];
 bmw::PluginApp* g_watchApp;                      // the app the watch loop is posted on
 bool g_popupOn = true;
 
-/* deck.conf <key>=0 turns a popup off: approve_popup, notify_popup (merged conf, as deckNativeView reads it) */
-bool popupOn(const char* key) {
-    if (!nbte::deckFind()) return true;
+/* A 0/1 key of deck.conf (merged conf, as deckNativeView reads it); `missing` when it is not there. */
+bool confOn(const char* key, bool missing) {
+    if (!nbte::deckFind()) return missing;
     const size_t n = strlen(key);
     static char conf[2 * NBTE_CONF_SIZE];
     nbte_config(conf, nbte::deckServer().conf, "Deck", NBTE_DECK_DATA, NBTE_DECK_DATA);
@@ -246,7 +249,7 @@ bool popupOn(const char* key) {
         line = strchr(line, '\n');
         if (line) line++;
     }
-    return true;
+    return missing;
 }
 
 void watchRun(void*) {
@@ -289,8 +292,8 @@ void startWatch(bmw::PluginApp* app) {
     g_watchVtbl[3] = reinterpret_cast<void*>(&runnableNoop);
     g_watchVtbl[4] = reinterpret_cast<void*>(&watchRun);
     g_watch.vptr = g_watchVtbl + 2;
-    g_popupOn = popupOn("approve_popup");
-    g_notifyOn = popupOn("notify_popup");
+    g_popupOn = confOn("approve_popup", true);
+    g_notifyOn = confOn("notify_popup", true);
     alog("approve popup %s, notify popup %s", g_popupOn ? "on" : "off", g_notifyOn ? "on" : "off");
     app->post(reinterpret_cast<bmw::Runnable*>(&g_watch), kWatchMs);
 }
@@ -506,6 +509,7 @@ const unsigned kPluginEvent = 0x10b3c1c;
 volatile int g_nextState;
 
 #include "home_back.hpp"
+#include "speller_keys.hpp"
 
 void showCardViews(unsigned mgr);
 void addExtraPads(unsigned mgr);
@@ -2149,6 +2153,7 @@ bool appOnInit(bmw::PluginApp* self) {
     retryCards();
     startWatch(self);
     startHomeBack(self);
+    startSpellerKeys(self);
     alog("onInit -> %d, server %s", (int)ok, nbte::deckServer().exe[0] ? nbte::deckServer().exe : "(missing)");
     return ok;
 }
@@ -2168,6 +2173,7 @@ void appOnFinalize(bmw::PluginApp* self) {
     if (g_tile && nbte::tileTap(nbte::kHomeTiles[g_tile].state))
         nbte::tileTapPatch(nbte::kHomeTiles[g_tile].state, 0, &logLine);
     appsTitle(false);
+    stopSpellerKeys();
     stopHomeBack();
     hookStateRequest(false);
     hookSetActivePad(false);

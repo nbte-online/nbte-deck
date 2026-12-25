@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.44"
+#define DECK_VERSION "1.6.45"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -945,6 +945,9 @@ static int do_install(char *msg, size_t msgn) {
     return 0;
 }
 
+/* whether the HMI still holds a removed app: a theme's own package (Theme_<name>) has no program to unload */
+static int needs_restart(const char *app) { return strncmp(app, "Theme_", 6) != 0; }
+
 /* the app's folder moves to backup/ (ROLLBACK brings it back) */
 static int remove_app(const char *app, char *msg, size_t msgn) {
     char cur[200];
@@ -952,7 +955,7 @@ static int remove_app(const char *app, char *msg, size_t msgn) {
     unsigned long stamp;
     if (backup_current(app, cur, &stamp) != 0 || !stamp) { snprintf(msg, msgn, "remove failed"); return -1; }
     backup_prune(app);
-    snprintf(msg, msgn, "Removed %s (kept as backup) - restart iDrive", app);
+    snprintf(msg, msgn, "Removed %s (kept as backup)%s", app, needs_restart(app) ? " - restart iDrive" : "");
     return 0;
 }
 
@@ -2459,8 +2462,10 @@ static void aa_remove(const char *app) {
     g_aa.error[0] = 0;
     g_aa.status[0] = 0;
     if (r == 0) {
-        snprintf(g_aa.status, sizeof g_aa.status, aa_tr("Removed %s. Restart iDrive (the last item) to finish"), app);
-        if (!g_aa.restart) g_aa.restart = 1;
+        int loaded = needs_restart(app);
+        snprintf(g_aa.status, sizeof g_aa.status,
+                 aa_tr(loaded ? "Removed %s. Restart iDrive (the last item) to finish" : "Removed %s"), app);
+        if (loaded && !g_aa.restart) g_aa.restart = 1;
         g_aa.progress = 100;
     } else snprintf(g_aa.error, sizeof g_aa.error, "%s", msg);
     aa_local_scan();

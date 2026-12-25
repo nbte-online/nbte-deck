@@ -1,0 +1,16 @@
+{
+  "name": "Deck",
+  "version": "1.6.45",
+  "sha256": "fc530902a926226e5578e847d4412010148e8f1fe6e246668930f4de8dc2430f",
+  "bytes": 1008298,
+  "files": 16,
+  "released": "2026-12-25",
+  "notes": [
+    "A USB keyboard can type into the text fields of iDrive: usb_keyboard=1 in deck.conf, off by default, tried only in the emulator so far.",
+    "Installing or removing a theme package no longer asks to restart iDrive."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "1a42071dfacc0a829091dc180be5a137a323c580"
+}

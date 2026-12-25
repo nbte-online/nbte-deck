@@ -17,6 +17,8 @@ unsigned g_backTicks, g_runningWait;
 PollRunnable g_backLoop;
 void* g_backVtbl[5];
 bmw::PluginApp* g_backApp;                       // the app the loop is posted on
+extern bmw::PluginApp* g_keysApp;                // speller_keys.hpp shares the hook of the event queue
+void onKeysIdle(void*);
 
 /* No request yet (0): the HMI starts on the home screen without one. */
 bool homeState(int state) { return !state || state == kMainMenu || state == kHomeFromHistory; }
@@ -26,6 +28,11 @@ void onHomeKey(unsigned key, unsigned pressed) {
     if (!pressed) return;
     g_backRequests = g_stateRequests;
     g_backArmed = key == nbte::kKeyBack && homeState(g_lastState);
+}
+
+/* One hook of the HMI's event queue for both users, each only when it is switched on. */
+int patchController() {
+    return nbte::controllerPatch(g_backApp ? &onHomeKey : 0, &logLine, g_keysApp ? &onKeysIdle : 0);
 }
 
 /* Apps shows its list first and Running opens over it, as a press on its row does. */
@@ -46,7 +53,7 @@ void homeBackRun(void*) {
     bmw::PluginApp* app = g_live;
     if (!app || app != g_backApp) return;
     if (!g_homeBackHooked && nbte::controllerReady())
-        g_homeBackHooked = nbte::controllerPatch(&onHomeKey, &logLine) != -2;
+        g_homeBackHooked = patchController() != -2;
     if (g_runningWait) openRunning();
     if (!g_backArmed) {
         g_backTicks = 0;
