@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.45"
+#define DECK_VERSION "1.6.46"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -837,6 +837,7 @@ static int verify_installed(const char *cur, const Pkg *pkg) {
  * for an app this HMI has not loaded yet: replacing a running plug-in needs an unload first, which may leave its old
  * code and pictures behind, so an update keeps asking for a restart. loaded.txt (in RAM, gone with a restart) lists
  * the apps that may be loaded; when in doubt an app is on it and the owner is asked for a restart as before. */
+#define BEFORE_REMOVE_S 180                       /* seconds; writing the stock menus back takes 5-20 */
 #define PLUGIN_LOAD_S 20                          /* seconds; a healthy load takes 1-3 */
 static int g_hot_load;                            /* deck.conf hot_load */
 static int g_installed_ready;                     /* the last install works without a restart */
@@ -948,11 +949,35 @@ static int do_install(char *msg, size_t msgn) {
 /* whether the HMI still holds a removed app: a theme's own package (Theme_<name>) has no program to unload */
 static int needs_restart(const char *app) { return strncmp(app, "Theme_", 6) != 0; }
 
+static void app_ini(const char *app, const char *key, char *out, int cap);
+
+/* nbtapp.ini before_remove=<program> [word]: a program of the app's own folder that takes back what the app changed
+ * outside that folder (Themes: the stock menu files). Without it the app is the only thing that could do that, and it
+ * is about to go. 0 also when the app has no such line. */
+static int before_remove(const char *app) {
+    char line[72], prog[200], out[200];
+    app_ini(app, "before_remove", line, sizeof line);
+    if (!line[0]) return 0;
+    char *word = strchr(line, ' ');
+    if (word) *word++ = 0;
+    if (!valid_app_name(line)) { logf_("remove %s: bad before_remove", app); return -1; }
+    snprintf(prog, sizeof prog, "%s/%s/%s", g_plugins, app, line);
+    pathf(out, sizeof out, g_data, "remove.txt");
+    char *argv[] = {prog, word, 0};
+    int rc = run_prog(argv, 0, out, BEFORE_REMOVE_S);
+    logf_("remove %s: %s rc %d", app, line, rc);
+    return rc;
+}
+
 /* the app's folder moves to backup/ (ROLLBACK brings it back) */
 static int remove_app(const char *app, char *msg, size_t msgn) {
     char cur[200];
     pathf(cur, sizeof cur, g_plugins, app);
     unsigned long stamp;
+    if (before_remove(app) != 0) {
+        snprintf(msg, msgn, "%s could not undo its changes, not removed", app);
+        return -1;
+    }
     if (backup_current(app, cur, &stamp) != 0 || !stamp) { snprintf(msg, msgn, "remove failed"); return -1; }
     backup_prune(app);
     snprintf(msg, msgn, "Removed %s (kept as backup)%s", app, needs_restart(app) ? " - restart iDrive" : "");

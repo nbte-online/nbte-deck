@@ -284,6 +284,28 @@ class DeckTest(unittest.TestCase):
         st, _ = link.request(dc.INFO, b"", link.key, old_nonce, seq=100)
         self.assertEqual(st, dc.BAD_MAC)
 
+    def test_an_app_takes_its_changes_back_before_it_is_removed(self):
+        self.pair()
+        app, mark = self.make_app("TestApp", "1.0"), os.path.join(self.tmp, "undone.txt")
+        with open(os.path.join(app, "nbtapp.ini"), "w") as f:
+            f.write("title=Test\nbefore_remove=undo-qnx restore\n")
+        undo = os.path.join(app, "undo-qnx")
+        installed = os.path.join(self.plugins, "TestApp")
+        for code, kept in ((1, True), (0, False)):
+            with open(undo, "w") as f:
+                f.write("#!/bin/sh\necho $1 > '%s'\nexit %d\n" % (mark, code))
+            os.chmod(undo, 0o755)
+            rc, out = self.install(app)
+            self.assertEqual(rc, 0, out)
+            t, _ = self.screen.decide_later(True)
+            rc, out = self.client("remove", "TestApp")
+            t.join(5)
+            with open(mark) as f:
+                self.assertEqual(f.read(), "restore\n")
+            os.unlink(mark)
+            self.assertEqual((rc != 0, os.path.exists(installed)), (kept, kept), out)
+            self.assertEqual("could not undo its changes" in out, kept, out)
+
     def test_install_update_rollback_remove(self):
         self.pair()
         v1 = self.make_app("TestApp", "1.0")

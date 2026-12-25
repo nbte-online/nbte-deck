@@ -41,6 +41,7 @@ MAX_PKG = 32 * 1024 * 1024                    # Deck >= 1.4.1 (older ones: 16 Mi
 
 PAIR_REQ, PAIR_POLL, HELLO = 0x01, 0x02, 0x03
 INFO, BEGIN, DATA, COMMIT, STATUS, REMOVE, ROLLBACK, UNPAIR = 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
+REMOVE_BUSY = 180          # seconds Deck may be silent after Approve: an app takes its changes back (before_remove)
 HEROES, HERO_READ = 0x18, 0x19                 # read-only hero pictures, Deck >= 1.3.0
 LOGS, LOG_READ = 0x1A, 0x1B                    # Diag logs, Deck >= 1.4.0 with the Diag app installed
 RESTART = 0x1C                                 # Deck >= 1.4.0 ("can restart" in INFO): asks, then restarts the unit
@@ -693,7 +694,8 @@ def cmd_remove_or_rollback(a, ptype, what):
     st, body = link.call(ptype, a.app.encode())
     if st != OK or len(body) != 4:
         raise DeckError("%s: %s - %s" % (what, STATUS_NAMES.get(st, st), body.decode("ascii", "replace")))
-    return wait_decision(link, struct.unpack("<I", body)[0], "%s %s" % (what, a.app))
+    return wait_decision(link, struct.unpack("<I", body)[0], "%s %s" % (what, a.app),
+                         busy=REMOVE_BUSY if ptype == REMOVE else 0)
 
 
 def cmd_unpair(a):

@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.46",
+  "sha256": "0d986c6b6a31db0be1980944fc6c3ae59f8d0830b291e7065b1fa07fe918a606",
+  "bytes": 1008826,
+  "files": 16,
+  "released": "2026-12-25",
+  "notes": [
+    "Removing an app first lets it take back what it changed in the car's menu; if that fails, the app stays installed and says so."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "c5160d3867890ae9794271148cb464683138dc84"
+}
