@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.48",
+  "sha256": "6c713a0d33162de441f7471416511fb4ba915bff33982d89f41ab5197c6795cc",
+  "bytes": 1009802,
+  "files": 16,
+  "released": "2026-12-27",
+  "notes": [
+    "Goes online sooner after a start: when NetLink brings its network up while App Installer waits offline, the new network is tried at once instead of after a pause of up to 30 seconds"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "90266cb969224b8e12c1e737685c137dc69c2e9c"
+}

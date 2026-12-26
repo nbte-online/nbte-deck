@@ -109,7 +109,7 @@ ROLES = {
         "globe of the ConnectedDrive tile"),
     "picture.notifications": Role(
         (234, 225), True, "assetDB/Domains/Main/Asset_Pad_Mitteilungen/asset_pad_mitteilungen.png",
-        "picture of the Notifications tile; the number is drawn over it around x 100, y 127"),
+        "picture of the Notifications tile; the number is drawn over it around x 117, y 127"),
     "picture.cover": Role(
         (324, 324), True, "assetDB/Domains/Entertainment/DefaultCover/DefaultCover_Musicalnote/320x320_musicalnote.png",
         "cover of the Media tile when the source has none"),
@@ -452,6 +452,9 @@ def flat_text(package, variant=None):
         lines.append(("preview", flat_name(package, preview)))
     if marker(package, variant):
         lines.append(("marker", "#%08X" % theme.parse_colour(marker(package, variant))))
+    # The number stays where BMW put it unless the theme brings its own centred picture.
+    if not is_tint(pictures.get("picture.notifications", "#")):
+        lines.append(("layout", "notifications"))
     lines += [("colour", name, "#%08X" % theme.parse_colour(text)) for name, text in colours.items()]
     if not all(is_tint(name) for name in pictures.values()):
         lines.append(("pack", flat_name(package, PACK_FILE)))

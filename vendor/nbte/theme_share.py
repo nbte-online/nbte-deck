@@ -19,7 +19,7 @@ from nbte import png, theme_package
 
 PACK_PREFIX = "Theme_"
 PACK_EXTENSION = ".nbtpkg"
-NEEDS = "app:Themes>=0.3.0"                 # the first Themes app that looks for the folders Theme_*
+NEEDS = "app:Themes>=0.3.4"                 # the first Themes app that knows the line "layout"
 PREVIEW_SIZE = (480, 280)
 MAX_PREVIEW = 400 * 1024
 MAX_FILES = 64

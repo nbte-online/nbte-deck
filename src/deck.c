@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.47"
+#define DECK_VERSION "1.6.48"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -2119,7 +2119,7 @@ static void cloud_init(void) {
 }
 
 /* The network stacks: the default one plus every /<name>/dev/socket. NetLink starts its own (/nbte) after a boot or
- * when the path changes (ESP32 -> iPhone), often after Deck: cloud_fail scans again after each full round of fails,
+ * when the path changes (ESP32 -> iPhone), often after Deck: cloud_watch_stacks looks again while offline,
  * else Deck never reached the site over that stack (2026-12-18). */
 static void cloud_scan_stacks(void) {
     g_cl.nstacks = 0;
@@ -2224,8 +2224,22 @@ static void cloud_take_back(void) {
     g_cl.reqn = g_cl.reqhdr = 0;
 }
 
-/* offline: the first round tries each network stack quickly, then every 30 s (NetLink often brings the internet up
-   a minute after boot; a longer back-off left Apps and App Installer offline for minutes on the car) */
+/* NetLink started its stack while Deck waits offline: try at once instead of sleeping the pause out */
+static void cloud_watch_stacks(long now) {
+    static long next_look;
+    if (!g_cl.fails || now < next_look) return;
+    next_look = now + 3000;
+    int before = g_cl.nstacks;
+    cloud_scan_stacks();
+    if (g_cl.nstacks == before) return;
+    logf_("cloud: %d network stack(s) now", g_cl.nstacks);
+    g_cl.stack = g_cl.nstacks > before ? g_cl.nstacks - 1 : 0;
+    g_cl.fails = 1;
+    g_cl.next_ms = now;
+}
+
+/* offline: each round tries every network stack 2 s apart, and rounds are 30 s apart after the first (NetLink often
+   brings the internet up a minute after boot; a longer back-off left Apps and App Installer offline for minutes) */
 static void cloud_fail(const char *why) {
     int was_online = cloud_online();
     if (g_cl.st == CL_CONNECT || g_cl.st == CL_SEND) cloud_take_back();
@@ -2235,19 +2249,7 @@ static void cloud_fail(const char *why) {
     g_cl.link[0] = 0;
     g_cl.stack = (g_cl.stack + 1) % g_cl.nstacks;
     if (g_cl.fails % 3 == 0) g_cl.have_addr = 0;
-    long wait = 2000;
-    if (g_cl.fails > g_cl.nstacks) {
-        wait = 30000;
-    }
-    if (g_cl.stack == 0) {                           /* a full round: a stack NetLink started since then counts */
-        int before = g_cl.nstacks;
-        cloud_scan_stacks();
-        if (g_cl.nstacks != before) {
-            logf_("cloud: %d network stack(s) now", g_cl.nstacks);
-            g_cl.fails = 1;
-            wait = 2000;
-        }
-    }
+    long wait = g_cl.stack == 0 && g_cl.fails > g_cl.nstacks ? 30000 : 2000;
     g_cl.next_ms = now_ms() + wait;
     if (was_online || g_cl.fails == 1 || g_cl.fails == g_cl.nstacks + 1)
         logf_("cloud: offline (%s), retry in %ld s", why, wait / 1000);
@@ -2383,6 +2385,7 @@ static void cloud_step(short revents) {
     if (g_cl.st == CL_OFF) return;
     long now = now_ms();
     if (g_cl.st == CL_IDLE) {
+        cloud_watch_stacks(now);
         if (now >= g_cl.next_ms) cloud_start();
         return;
     }
