@@ -112,6 +112,10 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now);
 /* 1 when an install request for this app may run without a second Approve: Install was pressed for it within
  * AA_CONSENT_S (one install per press; a Community app's press covers its other packages too). */
 int aa_ctl_consents(AaCtl *a, const char *app, long now);
+
+/* Data of the install the press asked for is arriving: its consent lasts AA_CONSENT_S from now. A big package over a
+ * slow link takes longer than that, and asked for Approve at the end. An expired consent does not come back. */
+void aa_ctl_renew(AaCtl *a, long now);
 /* 1 when the id is a Community app's (not one of ours: its packages have other names) */
 int aa_ctl_community(const char *id);
 /* Rows of the shown list: the first tile, the apps of the shown tab / mode, then "Running" (apps mode) and

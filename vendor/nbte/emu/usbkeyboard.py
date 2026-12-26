@@ -7,9 +7,10 @@
 Key names are QEMU's (`sendkey`): a, 1, spc, ret, backspace, shift-a, alt-shift. For tests of code that reads a USB
 keyboard itself (nbte/c/nbte_keyboard.h).
 
-Why not a bare `device_add usb-kbd`: QEMU names a USB device by its port number without the bus. Two keyboards on the
-same port number of the two buses get one name, and QEMU aborts (vmstate_register_with_alias_id) with the guest in
-it. So the port is always given here, one that no device uses on any bus.
+Why not a bare `device_add usb-kbd`: QEMU without the emulator's patch 0007 names a USB device by its port number
+without the bus. Two keyboards on the same port number of the two buses get one name, and QEMU aborts
+(vmstate_register_with_alias_id) with the guest in it. So the port is always given here, one that no device uses on
+any bus.
 
 While the keys are pressed QEMU's key trace is off: the emulator's web page reads it to turn arrow keys into the
 iDrive knob, and typed text would turn the knob as well.

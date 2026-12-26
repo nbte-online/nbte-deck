@@ -35,6 +35,7 @@ typedef struct {
     int coding_written;         /* PAN was written in this boot: the head unit has to restart */
     int hotspot_known;          /* hotspot name and password are saved */
     int usb_variant, usb_failed; /* zero-based A..E and failed bit mask */
+    int usb_hold;               /* usb-setup: the next variant waits for Try again */
     int usb_present;
     int usb_found;              /* esp-usb: a USB network device is on the bus */
     int usb_stack;              /* esp-usb: a network stack serves it */

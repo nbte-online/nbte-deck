@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.46"
+#define DECK_VERSION "1.6.47"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -500,6 +500,7 @@ static struct {
     char dns[96];
     char box[33], key[65];
     int st, fd, stack, nstacks, fails, sent_pair;
+    int reused;                          /* the sync in flight went out on the connection of the one before it */
     char sent_want[48];                  /* X-Want of the sync in flight: dropped from g_aa.want when it got a 200 */
     char stacks[CL_MAX_STACKS][32];
     uint32_t addr;
@@ -657,12 +658,13 @@ static unsigned g_aa_tap_seen;                    /* the last touch (aa_tap) a p
 /* the request just made (g_req) is the install the owner pressed on the Add apps screen, or one it needs */
 static void aa_match(const Client *c) {
     if (g_req.kind != REQ_INSTALL && g_req.kind != REQ_NBTF) return;
-    if (strncmp(c->name, "web:", 4) || !aa_ctl_consents(&g_aa, g_req.app, mono_s())) return;
+    if (strncmp(c->name, "web:", 4)) return;
+    if (g_aa_job[0] && !strcmp(g_req.app, g_aa_job)) g_aa_req = g_req.id;   /* the row follows it, Approve or not */
+    if (!aa_ctl_consents(&g_aa, g_req.app, mono_s())) return;
     if (g_aa_community[0]) {                      /* each of its packages: the screen follows the latest */
         snprintf(g_aa_job, sizeof g_aa_job, "%s", g_aa_community);
         g_aa_req = g_req.id;
     }
-    if (!strcmp(g_req.app, g_aa_job)) g_aa_req = g_req.id;
     g_auto_req = g_req.id;
     logf_("request %u: Install was pressed in the car", g_req.id);
 }
@@ -1814,6 +1816,7 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         if (!ok) { respond_text(p, NDK_FAILED, "write failed", k, nn, s); return; }
         g_xfer.last_data = mono_s();
         if (g_aa_job[0]) g_aa_job_seen = g_xfer.last_data;
+        if (g_aa_job[0] && !strncmp(c->name, "web:", 4)) aa_ctl_renew(&g_aa, g_xfer.last_data);
         if (off + len > g_xfer.high) g_xfer.high = off + len;
         uint8_t ack[4];
         put32(ack, off);
@@ -2069,11 +2072,12 @@ static void handle_packet(int fd, const uint8_t *raw, unsigned n, const struct s
 }
 
 /* ---- online mode ("cloud"): only while the head unit has internet ------------------------------------------------
- * docs/online-install.md. deck-qnx POSTs /v1/hu/sync to cloud_host:cloud_port (plain HTTP/1.0, one connection per
- * sync, non-blocking inside the main poll loop). Body: our NDK1 responses, framed u16le len | packet. Reply: NDK1
- * requests from the website, same framing, fed to handle_packet like UDP datagrams (fd -1); their responses wait in
- * g_cl.out for the next sync. The server long-polls (holds an empty reply ~20 s). NDK1 does all the security (mac,
- * seq, pairing with Approve on this screen); the box id/key only keep strangers from draining our mailbox.
+ * docs/online-install.md. deck-qnx POSTs /v1/hu/sync to cloud_host:cloud_port (plain HTTP/1.0, the connection
+ * kept for the next sync when the server allows it, non-blocking inside the main poll loop). Body: our NDK1
+ * responses, framed u16le len | packet. Reply: NDK1 requests from the website, same framing, fed to handle_packet
+ * like UDP datagrams (fd -1); their responses wait in g_cl.out for the next sync. The server long-polls (holds an
+ * empty reply ~20 s). NDK1 does all the security (mac, seq, pairing with Approve on this screen); the box id/key only
+ * keep strangers from draining our mailbox.
  * No cloud_host or no internet: the screen shows nothing new and the Wi-Fi/ESP32 path works as before. */
 /* copy exactly n chars of the given class from src to out (NUL-terminated); 0 if src has fewer */
 static int take_chars(const char *src, char *out, int n, int upper_alnum) {
@@ -2209,18 +2213,22 @@ static void cloud_close(void) {
     g_cl.st = CL_IDLE;
 }
 
+/* the server never got the responses of the sync in flight: they go with the next one */
+static void cloud_take_back(void) {
+    unsigned bn = g_cl.reqn > g_cl.reqhdr ? g_cl.reqn - g_cl.reqhdr : 0;
+    if (bn && g_cl.outn + bn <= sizeof g_cl.out) {
+        memmove(g_cl.out + bn, g_cl.out, g_cl.outn);
+        memcpy(g_cl.out, g_cl.req + g_cl.reqhdr, bn);
+        g_cl.outn += bn;
+    }
+    g_cl.reqn = g_cl.reqhdr = 0;
+}
+
 /* offline: the first round tries each network stack quickly, then every 30 s (NetLink often brings the internet up
    a minute after boot; a longer back-off left Apps and App Installer offline for minutes on the car) */
 static void cloud_fail(const char *why) {
     int was_online = cloud_online();
-    if ((g_cl.st == CL_CONNECT || g_cl.st == CL_SEND) && g_cl.reqn > g_cl.reqhdr) {
-        unsigned bn = g_cl.reqn - g_cl.reqhdr;      /* the server never got these responses: send them next time */
-        if (g_cl.outn + bn <= sizeof g_cl.out) {
-            memmove(g_cl.out + bn, g_cl.out, g_cl.outn);
-            memcpy(g_cl.out, g_cl.req + g_cl.reqhdr, bn);
-            g_cl.outn += bn;
-        }
-    }
+    if (g_cl.st == CL_CONNECT || g_cl.st == CL_SEND) cloud_take_back();
     g_cl.reqn = g_cl.reqhdr = 0;
     cloud_close();
     g_cl.fails++;          /* online_until_ms stays: one dropped long-poll over the ESP is no "No internet" */
@@ -2245,26 +2253,37 @@ static void cloud_fail(const char *why) {
         logf_("cloud: offline (%s), retry in %ld s", why, wait / 1000);
 }
 
-static void cloud_start(void) {
-    if (!cloud_resolve()) { cloud_fail("DNS"); return; }
+/* a new connection to the server -> 1, or 0 after cloud_fail */
+static int cloud_connect(void) {
+    if (!cloud_resolve()) { cloud_fail("DNS"); return 0; }
     use_stack(g_cl.stack);
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     use_stack(-1);
-    if (fd < 0) { cloud_fail("socket"); return; }
+    if (fd < 0) { cloud_fail("socket"); return 0; }
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     struct sockaddr_in a;
     ndk_sockaddr(&a, g_cl.addr, g_cl.port);
     g_cl.fd = fd;
     if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0 && NDK_ERRNO != NDK_EINPROGRESS && NDK_ERRNO != NDK_EINTR) {
         cloud_fail("connect");
-        return;
+        return 0;
     }
+    return 1;
+}
+
+/* one sync: on the connection the last reply left open, else on a new one. A new one costs about 0.3 s over a phone
+   and starts slowly again, for every 50 KB of a package. HTTP/1.0 on purpose: the reply is never chunked, and a
+   server that does not keep connections closes it as before */
+static void cloud_start(void) {
+    g_cl.reused = g_cl.fd >= 0;
+    if (!g_cl.reused && !cloud_connect()) return;
     long pair_left = g_pair_until - mono_s();
     if (pair_left < 0) pair_left = 0;
     g_cl.sent_pair = pair_left > 0;
     snprintf(g_cl.sent_want, sizeof g_cl.sent_want, "%s", g_aa.want);   /* "catalog" | "install ID": letters, no CR LF */
     int h = snprintf(g_cl.req, 512, "POST /v1/hu/sync HTTP/1.0\r\nHost: %s\r\nUser-Agent: nbtdeck/" DECK_VERSION
                      "\r\nX-Box: %s\r\nX-Box-Key: %s\r\nX-Deck: " DECK_VERSION "\r\nX-Pair: %ld\r\n%s%s%s"
+                     "Connection: keep-alive\r\n"
                      "Content-Type: application/octet-stream\r\nContent-Length: %u\r\n\r\n",
                      g_cl.host, g_cl.box, g_cl.key, pair_left, g_cl.sent_want[0] ? "X-Want: " : "", g_cl.sent_want,
                      g_cl.sent_want[0] ? "\r\n" : "", g_cl.outn);
@@ -2274,12 +2293,44 @@ static void cloud_start(void) {
     g_cl.reqoff = 0;
     g_cl.outn = 0;
     g_cl.respn = 0;
-    g_cl.st = CL_CONNECT;
-    g_cl.deadline_ms = now_ms() + 5000;
+    g_cl.st = g_cl.reused ? CL_SEND : CL_CONNECT;
+    g_cl.deadline_ms = now_ms() + (g_cl.reused ? 10000 : 5000);
 }
 
-static void cloud_reply(void) {
+/* the connection broke. One kept from the last sync may have been closed by the server in the meantime: that is no
+   sign of being offline, the same sync goes out again on a new connection */
+static void cloud_broken(const char *why) {
+    if (!g_cl.reused || g_cl.respn) { cloud_fail(why); return; }
+    cloud_take_back();
+    cloud_close();
+    cloud_start();
+}
+
+/* the value of a reply header (name in lower case), or 0; servers differ in the case of the names */
+static const char *cloud_header(const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = strstr(g_cl.resp, "\r\n"); p && p[2] != '\r'; p = strstr(p + 2, "\r\n")) {
+        size_t i = 0;
+        while (i < n && (p[2 + i] >= 'A' && p[2 + i] <= 'Z' ? p[2 + i] + 32 : p[2 + i]) == name[i]) i++;
+        if (i < n || p[2 + n] != ':') continue;
+        p += 3 + n;
+        while (*p == ' ') p++;
+        return p;
+    }
+    return 0;
+}
+
+/* the reply has a length and all of it is here: no need to wait until the server closes */
+static int cloud_whole(void) {
     g_cl.resp[g_cl.respn] = 0;
+    const char *body = strstr(g_cl.resp, "\r\n\r\n"), *len = body ? cloud_header("content-length") : 0;
+    return len && g_cl.respn - (unsigned)(body + 4 - g_cl.resp) >= (unsigned long)strtol(len, 0, 10);
+}
+
+static void cloud_reply(int whole) {
+    g_cl.resp[g_cl.respn] = 0;
+    const char *how = whole ? cloud_header("connection") : 0;
+    int keep = how && (how[0] == 'k' || how[0] == 'K');           /* keep-alive */
     char *body = strstr(g_cl.resp, "\r\n\r\n");
     int code = 0;
     if (!strncmp(g_cl.resp, "HTTP/1.", 7) && g_cl.resp[8] == ' ') code = (int)strtol(g_cl.resp + 9, 0, 10);
@@ -2305,7 +2356,8 @@ static void cloud_reply(void) {
         snprintf(g_cl.link, sizeof g_cl.link, "%s", code8);
     else if (!g_cl.sent_pair)
         g_cl.link[0] = 0;
-    cloud_close();
+    if (keep) g_cl.st = CL_IDLE;
+    else cloud_close();
     const uint8_t *b = (const uint8_t *)body;
     unsigned off = 0;
     struct sockaddr_in none;
@@ -2342,7 +2394,7 @@ static void cloud_step(short revents) {
         cloud_start();
         return;
     }
-    if (now > g_cl.deadline_ms) { cloud_fail(g_cl.st == CL_CONNECT ? "connect timeout" : "timeout"); return; }
+    if (now > g_cl.deadline_ms) { cloud_broken(g_cl.st == CL_CONNECT ? "connect timeout" : "timeout"); return; }
     if (!revents) return;
     if (g_cl.st == CL_CONNECT) {                  /* writable or error: SO_ERROR tells which */
         int e = 0;
@@ -2353,7 +2405,7 @@ static void cloud_step(short revents) {
     }
     if (g_cl.st == CL_SEND) {
         ssize_t k = send(g_cl.fd, g_cl.req + g_cl.reqoff, g_cl.reqn - g_cl.reqoff, 0);
-        if (k < 0) { if (NDK_ERRNO != NDK_EAGAIN && NDK_ERRNO != NDK_EINTR) cloud_fail("send"); return; }
+        if (k < 0) { if (NDK_ERRNO != NDK_EAGAIN && NDK_ERRNO != NDK_EINTR) cloud_broken("send"); return; }
         g_cl.reqoff += (unsigned)k;
         if (g_cl.reqoff == g_cl.reqn) { g_cl.st = CL_RECV; g_cl.deadline_ms = now + 35000; }
         return;
@@ -2361,10 +2413,14 @@ static void cloud_step(short revents) {
     if (g_cl.st == CL_RECV) {
         if (g_cl.respn >= CL_RESP_CAP) { cloud_fail("reply too big"); return; }
         ssize_t k = recv(g_cl.fd, g_cl.resp + g_cl.respn, CL_RESP_CAP - g_cl.respn, 0);
-        if (k < 0) { if (NDK_ERRNO != NDK_EAGAIN && NDK_ERRNO != NDK_EINTR) cloud_fail("recv"); return; }
-        if (k > 0) { g_cl.respn += (unsigned)k; return; }
-        if (!g_cl.respn) { cloud_fail("empty reply"); return; }
-        cloud_reply();                            /* k == 0: the server closed = the whole reply is here */
+        if (k < 0) { if (NDK_ERRNO != NDK_EAGAIN && NDK_ERRNO != NDK_EINTR) cloud_broken("recv"); return; }
+        if (k > 0) {
+            g_cl.respn += (unsigned)k;
+            if (cloud_whole()) cloud_reply(1);
+            return;
+        }
+        if (!g_cl.respn) { cloud_broken("empty reply"); return; }
+        cloud_reply(0);                           /* k == 0: the server closed = the whole reply is here */
     }
 }
 
@@ -3052,6 +3108,12 @@ static int cmd_status(void) {
     return running ? 0 : 1;
 }
 
+/* how long poll_network may sleep: not past the moment the next sync is due (a transfer waits for it) */
+static int cloud_wait_ms(void) {
+    long left = g_cl.st == CL_IDLE ? g_cl.next_ms - now_ms() : 250;
+    return left < 0 ? 0 : left > 250 ? 250 : (int)left;
+}
+
 static void poll_network(void) {
     struct pollfd pfd[NBTE_UDP_MAX + 1];
     int slot_of[NBTE_UDP_MAX], nudp = 0;
@@ -3064,7 +3126,8 @@ static void poll_network(void) {
     short cev = 0;
     int cfd = cloud_fd(&cev), np = nudp;
     if (cfd >= 0) { pfd[np].fd = cfd; pfd[np].events = cev; pfd[np].revents = 0; np++; }
-    int r = np ? poll(pfd, (unsigned)np, 250) : (usleep(250000), 0);
+    int wait = cloud_wait_ms();
+    int r = np ? poll(pfd, (unsigned)np, wait) : (usleep((unsigned)wait * 1000u), 0);
     if (r < 0 && NDK_ERRNO != NDK_EINTR) usleep(100000);
     if (g_xfer.active) poll_cmd();
     transfer_tick(mono_s());

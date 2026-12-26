@@ -60,7 +60,7 @@
 extern "C" int pthread_self();                   // nbte_speller.hpp asks which thread shows the field
 #include "nbte_speller.hpp"
 
-#define DECK_APP_VERSION "1.6.46"
+#define DECK_APP_VERSION "1.6.47"
 
 namespace {
 

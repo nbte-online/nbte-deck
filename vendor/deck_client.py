@@ -368,9 +368,9 @@ class Link:
             raise DeckError("answer is not signed by the paired head unit - refused")
         return status, body
 
-    def hello(self, key):
+    def hello(self, key, tries=8):
         """Starts an authenticated session: gets the server nonce and resets the sequence."""
-        st, body = self.request(HELLO)
+        st, body = self.request(HELLO, tries=tries)
         if st != OK or len(body) != 16:
             raise DeckError("HELLO: %s %s" % (STATUS_NAMES.get(st, st), body.decode("ascii", "replace")))
         self.key, self.nonce = key, body

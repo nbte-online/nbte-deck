@@ -144,6 +144,48 @@ class FakeRelay:
         os.close(self._slave)
 
 
+class KeepAliveSite(threading.Thread):
+    """The website's sync endpoint in small: answers every sync at once with an empty reply and keeps the connection,
+    but closes each connection without an answer after `per_connection` syncs, as a proxy may at any moment."""
+
+    def __init__(self, per_connection):
+        super().__init__(daemon=True)
+        self.per_connection = per_connection
+        self.served = []                # syncs answered on each connection
+        self.gaps = []                  # seconds from a reply to the next sync on the same connection
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.port = self.sock.getsockname()[1]
+        self.start()
+
+    def run(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                self.served.append(0)
+                self.answer(conn)
+
+    def answer(self, conn):
+        """serve one connection until its share of syncs is used up"""
+        replied = None
+        while conn.recv(4096):
+            if replied:
+                self.gaps.append(time.time() - replied)
+            if self.served[-1] == self.per_connection:
+                return                  # closed in the middle of a sync
+            time.sleep(0.02)
+            self.served[-1] += 1
+            conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nConnection: keep-alive\r\n\r\n")
+            replied = time.time()
+
+    def close(self):
+        self.sock.close()
+
+
 def free_udp_port():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("127.0.0.1", 0))
@@ -685,6 +727,19 @@ class DeckTest(unittest.TestCase):
         end = time.time() + 5
         while not self.screen.text() and time.time() < end:
             time.sleep(0.05)
+
+    def test_syncs_share_a_connection_and_survive_its_end(self):
+        site = KeepAliveSite(per_connection=5)
+        self.addCleanup(site.close)
+        self.restart_daemon("cloud_host=127.0.0.1\ncloud_port=%d\n" % site.port)
+        end = time.time() + 10
+        while len(site.served) < 4 and time.time() < end:
+            time.sleep(0.05)
+        self.assertGreaterEqual(len(site.served), 4, "a closed connection must be replaced at once")
+        self.assertEqual(site.served[:3], [5, 5, 5])
+        self.assertLess(sorted(site.gaps)[len(site.gaps) // 2], 0.1, "no pause between two syncs")
+        with open(os.path.join(self.state, "deck.log")) as f:
+            self.assertNotIn("offline", f.read())
 
     def test_restart_asks_then_runs_the_command(self):
         self.pair()

@@ -181,6 +181,11 @@ static void plan_iphone(Builder *b, const NlFacts *f) {
         if (f->usb_failed & (1 << i)) p->state[i + 1] = NL_STEP_FAIL;
         else if (!active) p->state[i + 1] = NL_STEP_TODO;
     }
+    if (f->usb_found && f->usb_hold) {
+        p->action = NL_ACT_NONE;
+        p->user = NL_USER_RETRY;
+        hints(p, "The last variant gave no internet.", "Try again starts this one.");
+    }
     if (f->usb_failed == NL_USB_ALL_FAILED) {
         p->action = NL_ACT_NONE;
         hints(p, "All variants failed.", "Report in Diag: usb-setup.txt");

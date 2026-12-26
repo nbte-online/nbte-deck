@@ -565,6 +565,10 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now) {
     }
 }
 
+void aa_ctl_renew(AaCtl *a, long now) {
+    if (a->consent[0] && now <= a->consent_until) a->consent_until = now + AA_CONSENT_S;
+}
+
 int aa_ctl_consents(AaCtl *a, const char *app, long now) {
     if (!a->consent[0] || now > a->consent_until || a->consent_left <= 0) return 0;
     if (strcmp(a->consent, app) && !aa_ctl_community(a->consent)) return 0;

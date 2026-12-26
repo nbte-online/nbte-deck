@@ -32,6 +32,7 @@ static struct {
     char deck_backup[160];      /* App Installer backups of old plugin folders: <dir>/NetLink.<stamp>/ */
     char tool_dir[160];         /* tests and the emulator: take the system tools only from here */
     int usb_risky;              /* 1 = also try iPhone variants B and D (lab only, NL_USB_RISKY) */
+    int usb_phone_test;         /* 1 = the iPhone USB test may be chosen; off: it restarted the car's head unit */
     int esp_quiet_ms;           /* no ESP32 reply this long: restart the pump (tests shorten it) */
 } K;
 
@@ -40,11 +41,13 @@ static NlPostFn g_post;
 static int g_path, g_winner;
 static struct {
     int pid, mounted, mount_rc, started, dhcp, won;
-    long deadline, wait_until, resume;
+    long deadline, wait_until, resume, settle;
     int restore, attempt, pump;
     char gateway[16];
-    char classes[512], before[1536], seen[1536], report[20000];
+    char classes[512], before[1536], seen[1536];
 } g_phone;
+static char g_report[20000];     /* usb-setup.txt: kept in the data folder too, a crash must not lose it */
+static int g_usb_crashed;        /* variants a restart cut off (bit mask): never tried again */
 static long g_dhcp_until, g_lte_poll, g_route_retry;
 static char g_lte[120];
 static int g_plugged;            /* what nl_usb_lte_plugged saw while another path is chosen */
@@ -108,6 +111,7 @@ int nl_setup_conf_key(const char *k, const char *v) {
     if (!strcmp(k, "serial_baud")) { K.serial_baud = (unsigned)strtol(v, 0, 10); return 1; }
     if (!strcmp(k, "esp_quiet")) { K.esp_quiet_ms = (int)strtol(v, 0, 10) * 1000; return 1; }
     if (!strcmp(k, "usb_risky")) { K.usb_risky = !strcmp(v, "1"); return 1; }
+    if (!strcmp(k, "usb_phone_test")) { K.usb_phone_test = !strcmp(v, "1"); return 1; }
     return 0;
 }
 
@@ -761,15 +765,92 @@ static const char *ecm_driver(void) {
     return access("/lib/dll/devnp-ecm.so", F_OK) ? "/lib/devnp-ecm.so" : "/lib/dll/devnp-ecm.so";
 }
 
+/* ---- the guard of the iPhone USB test ------------------------------------------------------------------------ */
+/* A variant can take the whole head unit down (it did, twice), and nothing here can catch that. So the letter goes
+ * to flash before the attempt: found at the next start, it names the variant to blame and bars it for good. */
+static void data_path(char *dst, int cap, const char *name) { snprintf(dst, (size_t)cap, "%s/%s", K.data, name); }
+
+static void write_report(void) {
+    char path[240];
+    nl_state_path(path, sizeof path, "usb-setup.txt");
+    if (nl_write_private(path, g_report)) status("Cannot write USB report");
+    data_path(path, sizeof path, "usb-setup.txt");
+    if (store_private(path, g_report)) status("Cannot save USB report");
+}
+
 static void phone_note(const char *fmt, ...) {
-    char path[200];
-    size_t n = strlen(g_phone.report);
+    size_t n = strlen(g_report);
+    if (n > sizeof g_report * 3 / 4) n = 0;         /* old attempts make room */
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(g_phone.report + n, sizeof g_phone.report - n, fmt, ap);
+    vsnprintf(g_report + n, sizeof g_report - n, fmt, ap);
     va_end(ap);
-    nl_state_path(path, sizeof path, "usb-setup.txt");
-    if (nl_write_private(path, g_phone.report)) status("Cannot write USB report");
+    write_report();
+}
+
+/* 0 = the letter is on flash; without it the variant must not start */
+static int guard_set(int variant) {
+    char path[240], text[4] = {(char)('A' + variant), '\n', 0};
+    data_path(path, sizeof path, "usb-trying");
+    if (store_private(path, text)) return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int rc = fsync(fd);
+    close(fd);
+    sync();                         /* the rename too */
+    return rc;
+}
+
+static void guard_clear(void) {
+    char path[240];
+    data_path(path, sizeof path, "usb-trying");
+    if (!unlink(path)) sync();
+}
+
+static void bar_variant(int variant) {
+    char path[240], text[NL_USB_VARIANTS + 2];
+    int n = 0;
+    g_usb_crashed |= 1 << variant;
+    for (int i = 0; i < NL_USB_VARIANTS; i++)
+        if (g_usb_crashed >> i & 1) text[n++] = (char)('A' + i);
+    text[n++] = '\n';
+    text[n] = 0;
+    data_path(path, sizeof path, "usb-crashed");
+    if (store_private(path, text)) status("Cannot save the barred variant");
+    sync();
+}
+
+/* At start: what the last test left. The test itself never resumes, or a crash would repeat at every start. */
+static void guard_start(void) {
+    char path[240], text[16];
+    data_path(path, sizeof path, "usb-setup.txt");
+    if (nl_read_file(path, g_report, sizeof g_report) > 0) write_report();
+    else g_report[0] = 0;
+    data_path(path, sizeof path, "usb-crashed");
+    if (nl_read_file(path, text, sizeof text) > 0)
+        for (const char *c = text; *c; c++)
+            if (*c >= 'A' && *c < 'A' + NL_USB_VARIANTS) g_usb_crashed |= 1 << (*c - 'A');
+    if (g_path == NL_PATH_USB_SETUP) {
+        g_path = NL_PATH_NONE;
+        status("The iPhone USB test does not resume");
+        save_conf();
+    }
+    data_path(path, sizeof path, "usb-trying");
+    if (nl_read_file(path, text, sizeof text) > 0 && *text >= 'A' && *text < 'A' + NL_USB_VARIANTS) {
+        bar_variant(*text - 'A');
+        phone_note("%c cut off by a restart, barred\n", *text);
+        status("Variant %c ended in a restart, now barred", *text);
+    }
+    guard_clear();
+    if (g_winner && g_usb_crashed >> (g_winner - 'A') & 1) g_winner = 0;
+    nl_state_path(path, sizeof path, "usb-test");   /* the HMI shows the test's button only with this file */
+    if (K.usb_phone_test) nl_write_file(path, "1\n");
+    else unlink(path);
+}
+
+static int usb_answers(void) {
+    const char *usb[] = {tool("usb"), "-v", 0};
+    return nl_run(usb, 0, 0, g_out, sizeof g_out, 3000) == 0;
 }
 
 static void helper_path(char *self, int cap) {
@@ -977,10 +1058,56 @@ static void phone_address(int online, const char *local_ip, int checks) {
     F.online = F.checked && online && local_ip && !strcmp(local_ip, F.iface_ip);
 }
 
+static void phone_next_variant(void) {
+    for (int i = 0; i < NL_USB_VARIANTS; i++)
+        if (!(F.usb_failed & (1 << i))) { F.usb_variant = i; return; }
+}
+
+/* The variant gave no internet: undo it, see that the USB service lives, wait for the owner's Try again. */
+static void phone_failed(void) {
+    int restored = g_phone.restore, variant = F.usb_variant;
+    phone_down();
+    F.usb_failed |= 1 << variant;
+    g_status[0] = 0;
+    if (usb_answers()) {
+        phone_next_variant();
+        F.usb_hold = F.usb_failed != NL_USB_ALL_FAILED;
+    } else {
+        bar_variant(variant);
+        phone_note("%c: the USB service does not answer, barred, test stopped\n", 'A' + variant);
+        F.usb_failed = NL_USB_ALL_FAILED;
+        status("USB stopped answering after variant %c", 'A' + variant);
+    }
+    guard_clear();
+    if (restored) g_phone.resume = nl_now_ms() + 10000;
+}
+
+static void phone_won(void) {
+    g_phone.won = 1;
+    g_phone.settle = nl_now_ms() + 120000;          /* the mark stays: a crash may come with the traffic */
+    g_winner = 'A' + F.usb_variant;
+    save_conf();
+    status("Variant %c works", g_winner);
+}
+
+/* The letter goes to flash now, the variant starts at the next probe. */
+static void phone_begin(void) {
+    phone_note("%c starts time=%ld\n", 'A' + F.usb_variant, (long)time(0));
+    if (guard_set(F.usb_variant)) {
+        F.usb_hold = 1;
+        status("Cannot save the mark, not started");
+        return;
+    }
+    g_phone.deadline = nl_now_ms() + 20000 + PROBE_MS;
+    g_phone.mount_rc = -2;
+    status("Trying variant %c", 'A' + F.usb_variant);
+}
+
 static void phone_probe(int online, const char *local_ip, int checks) {
     /* B loads a driver into the main io-pkt (stock CarPlay's stack) and D re-enumerates the iPhone: never on a car */
     if (!K.usb_risky) F.usb_failed |= NL_USB_RISKY;
-    if (F.usb_failed == NL_USB_ALL_FAILED || nl_now_ms() < g_phone.resume) return;
+    F.usb_failed |= g_usb_crashed;
+    if (F.usb_failed == NL_USB_ALL_FAILED || F.usb_hold || nl_now_ms() < g_phone.resume) return;
     if (g_phone.resume) {
         if (!usb_scan(0, 0)) { F.usb_found = 0; return; }
         F.usb_found = 1;
@@ -990,13 +1117,9 @@ static void phone_probe(int online, const char *local_ip, int checks) {
         F.usb_found = usb_scan(0, 0);
         if (!F.usb_found) return;
         F.usb_variant = g_winner ? g_winner - 'A' : 0;
-        if (F.usb_failed >> F.usb_variant & 1) F.usb_variant = 0;
+        if (F.usb_failed >> F.usb_variant & 1) phone_next_variant();
     }
-    if (!g_phone.deadline) {
-        g_phone.deadline = nl_now_ms() + 20000;
-        g_phone.mount_rc = -2;
-        status("Trying variant %c", 'A' + F.usb_variant);
-    }
+    if (!g_phone.deadline) { phone_begin(); return; }
     if (F.usb_variant == NL_USB_MODE && !g_phone.wait_until) switch_mode();
     if (nl_now_ms() < g_phone.wait_until) return;
     if (!g_phone.mounted && nl_now_ms() < g_phone.deadline &&
@@ -1005,28 +1128,17 @@ static void phone_probe(int online, const char *local_ip, int checks) {
     if (g_phone.mounted && !g_phone.mount_rc && !F.iface[0]) phone_interface();
     if (F.iface[0] && (F.usb_variant != NL_USB_IPHETH || (g_phone.pump && g_phone.gateway[0])))
         phone_address(online, local_ip, checks);
+    if (g_phone.won && g_phone.settle && nl_now_ms() >= g_phone.settle) { guard_clear(); g_phone.settle = 0; }
     if (g_phone.won) return;
     if (F.online || nl_now_ms() >= g_phone.deadline) {
         phone_report();
-        if (F.online) {
-            g_phone.won = 1;
-            g_winner = 'A' + F.usb_variant;
-            save_conf();
-            status("Variant %c works", g_winner);
-            return;
-        }
+        if (F.online) { phone_won(); return; }
         if (F.usb_variant == NL_USB_MODE && !F.iface[0] && g_phone.restore && g_phone.attempt < 3) {
             g_phone.wait_until = g_phone.deadline = g_phone.mounted = 0;
             g_phone.before[0] = g_phone.seen[0] = 0;
             return;
         }
-        int restored = g_phone.restore;
-        phone_down();
-        F.usb_failed |= 1 << F.usb_variant;
-        for (int i = 0; i < NL_USB_VARIANTS; i++)
-            if (!(F.usb_failed & (1 << i))) { F.usb_variant = i; break; }
-        if (restored) g_phone.resume = nl_now_ms() + 10000;
-        g_status[0] = 0;
+        phone_failed();
     }
 }
 
@@ -1185,6 +1297,7 @@ static void reset(void) {
     int pids[8];
     if (g_path == NL_PATH_USB_SETUP) {
         phone_down();
+        guard_clear();
         memset(&g_phone, 0, sizeof g_phone);
         return;
     }
@@ -1257,13 +1370,16 @@ static void handle_request(void) {
     if (arg) *arg++ = 0;
     nl_trim(text);
     if (!strncmp(text, "path ", 5)) {
-        choose(nl_path_parse(text + 5));
+        int wanted = nl_path_parse(text + 5);
+        if (wanted == NL_PATH_USB_SETUP && !K.usb_phone_test) status("The iPhone USB test is switched off");
+        else choose(wanted);
     } else if (!strcmp(text, "confirm")) {
         g_confirmed = 1;
         g_next[NL_ACT_WRITE_CODING] = 0;
     } else if (!strcmp(text, "retry")) {               /* Try again: the current step's action now */
         memset(g_next, 0, sizeof g_next);
         g_status[0] = 0;
+        F.usb_hold = 0;
     } else if (!strcmp(text, "reset")) {
         choose(NL_PATH_NONE);
     } else if (!strcmp(text, "restore-coding")) {
@@ -1299,6 +1415,7 @@ void nl_setup_start(const char *plugin_dir, NlPostFn post) {
     nl_facts_init(&F);
     if (!prepare_data()) status("Cannot prepare saved setup");
     load_conf();
+    guard_start();
     if (g_path != NL_PATH_NONE) nl_log("setup: reapplying %s", nl_path_key(g_path));
 }
 

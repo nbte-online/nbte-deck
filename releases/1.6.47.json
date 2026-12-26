@@ -1,0 +1,16 @@
+{
+  "name": "Deck",
+  "version": "1.6.47",
+  "sha256": "7c8eb3a052f8857fce7c3a54a34749e993fb80c08eb6638eaedb315a699c780e",
+  "bytes": 1009754,
+  "files": 16,
+  "released": "2026-12-26",
+  "notes": [
+    "Installs from nbte.online are faster: the connection to the site is kept open between the pieces",
+    "The percent of an install no longer stays at 90 when Approve is pressed late"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "254e607da3b315b6a1c6e9f1463fa75c2b8b71e7"
+}

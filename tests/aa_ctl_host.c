@@ -62,6 +62,12 @@ static void test_ring_and_install(AaCtl *a) {
     aa_ctl_command(a, "press", 100);
     CHECK(!strcmp(a->want, "install HeroSwap") && a->progress == 0);
     CHECK(!aa_ctl_consents(a, "RCDash", 101));
+    long expires = a->consent_until;                     /* a long download keeps the consent, a silent one does not */
+    aa_ctl_renew(a, expires);
+    CHECK(a->consent_until == expires + AA_CONSENT_S);
+    aa_ctl_renew(a, a->consent_until + 1);
+    CHECK(a->consent_until == expires + AA_CONSENT_S);
+    a->consent_until = expires;
     CHECK(aa_ctl_consents(a, "HeroSwap", 101));
     CHECK(!aa_ctl_consents(a, "HeroSwap", 102));          /* one install per press */
     /* busy: the same buttons, so the native list's focus row keeps its action; only Back works until the job ends */
