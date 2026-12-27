@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.49",
+  "sha256": "3f9ea6fc555f7ca6f5fb0b1accc0902ef9e3db78af8ee07d4daf69570ab18516",
+  "bytes": 1011010,
+  "files": 16,
+  "released": "2026-12-27",
+  "notes": [
+    "The type chosen for the ConnectedDrive card comes back after a start"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "f537b2c16c74383ba8bea6f266a32b066371d073"
+}

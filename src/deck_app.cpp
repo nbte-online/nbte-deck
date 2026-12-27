@@ -60,7 +60,7 @@
 extern "C" int pthread_self();                   // nbte_speller.hpp asks which thread shows the field
 #include "nbte_speller.hpp"
 
-#define DECK_APP_VERSION "1.6.48"
+#define DECK_APP_VERSION "1.6.49"
 
 namespace {
 
@@ -337,15 +337,24 @@ void openContents(unsigned ms) {
  * (kHmiThreadTarget). Without the hook the cards join on the next screen change. */
 void addExtraPads(unsigned mgr);
 void cardTitles();
-extern unsigned g_padMgr;
+extern unsigned g_padMgr, g_drivePad;
+bool cardsOn();
+void loadDrivePad();
 const unsigned kEventHmiThread = 65, kHmiThreadTarget = 64101;   // Deck.xml focusEvent 65 and its target
 PollRunnable g_cardsRetry;
 void* g_cardsRetryVtbl[5];
 unsigned g_cardsRetries;
 
-/* On the HMI thread: adds the waiting cards, or sets their titles in a pass of its own (titles set in the pass that
- * adds the cards leave them undrawn). */
+void applyDrivePad();
+const unsigned kRoutePad = 350;   // PlayNav's route: content of the Navigation card only
+extern unsigned g_driveTries;
+const unsigned kDriveTries = 400;   // the saved ConnectedDrive choice: asked for this often, then it is done or gone
+
+/* On the HMI thread: the saved ConnectedDrive choice, then adds the waiting cards, or sets their titles in a pass of
+ * its own (titles set in the pass that adds the cards leave them undrawn). */
 void cardsOnHmiThread() {
+    applyDrivePad();
+    if (!cardsOn()) return;
     if (g_padMgr) addExtraPads(g_padMgr);
     else cardTitles();
 }
@@ -354,22 +363,26 @@ void hmiThreadLogLine(const char* line) { alog("%s", line); }
 
 void cardsRetryRun(void*) {
     if (!g_live) return;
-    if (!g_padMgr) {   // joined: one more event for the titles
-        alog("cards: joined after %u retries", g_cardsRetries);
+    if (!g_padMgr && g_driveTries > kDriveTries) {   // joined: one more event for the titles
+        alog("start: cards and the ConnectedDrive choice after %u retries", g_cardsRetries);
         g_live->triggerEvent(kEventHmiThread);
         return;
     }
     if (++g_cardsRetries > 30) {
-        alog("cards: still waiting, the next screen change adds them");
+        alog("start: still waiting, the next screen change goes on");
         return;
     }
     g_live->triggerEvent(kEventHmiThread);
     g_live->post(reinterpret_cast<bmw::Runnable*>(&g_cardsRetry), 2000);
 }
 
-/* Starts the retry once the cards wait for their layouts and the focus hook is in place. */
+/* Starts the retry once the cards wait for their layouts (or the ConnectedDrive choice for its pad) and the focus
+ * hook is in place. */
 void retryCards() {
-    if (!g_live || !g_padMgr || !nbte::hmiThreadInstall(kHmiThreadTarget, &cardsOnHmiThread, &hmiThreadLogLine)) return;
+    loadDrivePad();
+    if (!g_drivePad) g_driveTries = kDriveTries + 1;   // nothing was chosen: the HMI's own tile stays
+    if (!g_live || (!g_padMgr && !g_drivePad)) return;
+    if (!nbte::hmiThreadInstall(kHmiThreadTarget, &cardsOnHmiThread, &hmiThreadLogLine)) return;
     g_cardsRetryVtbl[2] = g_cardsRetryVtbl[3] = reinterpret_cast<void*>(&runnableNoop);
     g_cardsRetryVtbl[4] = reinterpret_cast<void*>(&cardsRetryRun);
     g_cardsRetry.vptr = g_cardsRetryVtbl + 2;
@@ -516,6 +529,7 @@ void addExtraPads(unsigned mgr);
 extern unsigned g_padMgr, g_cardMgr;
 void applyNavVariant();
 void applyContents();
+void applyDrivePad();
 void hookCarPlayKeys();
 extern unsigned g_carPlay;
 extern volatile bool g_cardsDirty;
@@ -586,7 +600,10 @@ int cardsOffRequest(void* manager, int state, int a, int b, unsigned from) {
 int onStateRequest(void* manager, int state, int a, int b) {
     unsigned caller = reinterpret_cast<unsigned>(__builtin_return_address(0));
     g_stateRequests++;
-    if (!cardsOn()) return cardsOffRequest(manager, state, a, b, caller);
+    if (!cardsOn()) {
+        applyDrivePad();   // the owner's ConnectedDrive choice holds with the stock main menu too
+        return cardsOffRequest(manager, state, a, b, caller);
+    }
     if (g_padMgr) addExtraPads(g_padMgr);
     if (g_cardsDirty && g_cardMgr) g_cardsDirty = false, addExtraPads(g_cardMgr);
     else saveMovedCards();
@@ -1136,7 +1153,7 @@ void applyNavVariant() {
     bool want = g_navCarPlay && fileSaysOn("/dev/shmem/playnav/carplay.txt");
     if (want == g_navShown) return;
     if (want) {
-        g_navShown = showPadView(g_cardMgr, kNavigation, "PlayNav", 350);
+        g_navShown = showPadView(g_cardMgr, kNavigation, "PlayNav", kRoutePad);
     } else {
         clearTile(kNavigation);
         g_navShown = false;
@@ -1437,6 +1454,7 @@ void saveCards() {
 const unsigned kGroups = 10, kGroupRows = 5, kGroup0 = 2000, kGroupStep = 32;
 const unsigned kPadConfigVtables[] = {0x2a993e8, 0x2a9943c, 0x2a99454};
 const unsigned kSetCarPad = 0x2d9940, kSetNaviPad = 0x2d97e4;
+const unsigned kSetActivePad = 0x1062aec;   // CRhmiPadService::setActivePad
 const unsigned kStockDrivePad = 751;   // the stock ConnectedDrive tile; the apps' declared pads follow it
 int onSetActivePad(unsigned service, unsigned pad, unsigned a, unsigned b);
 unsigned padService();
@@ -1457,22 +1475,29 @@ unsigned padContent(bool navi) {
     return object ? reinterpret_cast<const unsigned*>(object)[navi ? 0x10 : 0xf] : 0;
 }
 
-/* The HMI forgets an app's tile on ConnectedDrive at a restart (it keeps only the stock one): the saved choice is
- * asked for again once the app's pad is registered (a few requests after the start). */
+/* After a restart the HMI picks a pad for ConnectedDrive itself, not always the owner's: the saved choice, the stock
+ * tile too, is asked for again once its pad is registered (a few requests after the start). */
+unsigned g_driveTries;
+
 void restoreDrivePad() {
-    static unsigned tries;
-    if (tries > 400) return;
-    tries++;
+    if (g_driveTries > kDriveTries) return;
+    g_driveTries++;
     loadDrivePad();
-    unsigned service = g_drivePad && g_drivePad != kStockDrivePad ? padService() : 0;
-    if (!service) {
-        if (g_drivePad == kStockDrivePad) tries = 401;
-        return;
-    }
-    if (!nbte::padServiceNode(service, g_drivePad)) return;
+    unsigned service = g_drivePad ? padService() : 0;
+    if (!service || !nbte::padServiceNode(service, g_drivePad)) return;
     g_wantDrivePad = static_cast<int>(g_drivePad);
-    tries = 401;
+    g_driveTries = kDriveTries + 1;
     alog("ConnectedDrive: pad %u again", g_drivePad);
+}
+
+/* Runs on the HMI thread (onStateRequest): the saved pad after a start, or the one pressed since. */
+void applyDrivePad() {
+    if (*reinterpret_cast<const unsigned*>(kSetActivePad) != 0xe92d4870u) return;   // other firmware
+    restoreDrivePad();
+    unsigned service = g_wantDrivePad ? padService() : 0;
+    unsigned node = service ? nbte::padServiceNode(service, static_cast<unsigned>(g_wantDrivePad)) : 0;
+    if (node) onSetActivePad(service, node + 0x10, 0, 0);   // node +0x10: the pad reference (name, id)
+    g_wantDrivePad = 0;
 }
 
 /* Runs on the HMI thread (onStateRequest): the choices pressed since. */
@@ -1485,11 +1510,7 @@ void applyContents() {
         if (g_wantCar) reinterpret_cast<SetPad>(vt[6])(object, g_wantCar), alog("car pad content %d", g_wantCar);
     }
     g_wantNavi = g_wantCar = 0;
-    restoreDrivePad();
-    unsigned service = g_wantDrivePad ? padService() : 0;
-    unsigned node = service ? nbte::padServiceNode(service, static_cast<unsigned>(g_wantDrivePad)) : 0;
-    if (node) onSetActivePad(service, node + 0x10, 0, 0);   // node +0x10: the pad reference (name, id)
-    g_wantDrivePad = 0;
+    applyDrivePad();
 }
 
 // ConnectedDrive group: the stock tile and each declared variant; more than fit go to state 520 ("Other cards").
@@ -1861,10 +1882,10 @@ void cardTitles() {
 // ---- Options > Contents of main menu (T56) -------------------------------------------------------------------------
 /* A press on a row of the ConnectedDrive list calls CRhmiPadService vtable slot 3 (0x1062aec) with a pad reference
  * (+4 = the pad id), which runs setActivePadViewInternal(service, pad, 1) and stores the choice for the next start.
- * Apps adds the row 751 "ConnectedDrive" (the stock globe, displayReplacementGraphic(service, 2230)). Our Contents of
- * main menu (state 500) replaces the stock list and calls the same slot for its ConnectedDrive rows. */
+ * Apps adds the row 751 "ConnectedDrive": the tile then drops the plugin content and draws its own globe. Our
+ * Contents of main menu (state 500) replaces the stock list and calls the same slot for its ConnectedDrive rows. */
 typedef int (*SetActivePad)(unsigned service, unsigned pad, unsigned a, unsigned b);
-const unsigned kSetActivePad = 0x1062aec, kSetActivePadSlot = 0x2d7ba18 + 3 * 4, kShowReplacement = 0x10605c4;
+const unsigned kSetActivePadSlot = 0x2d7ba18 + 3 * 4;
 const unsigned kStockPad = 751, kConnectedDrive = 2230, kCommunication = 2162;
 extern const unsigned kEventCards = 63;                 // focusEvent of Deck.xml: the card screen
 extern const unsigned kEventDrive = 64;                 // focusEvent of Deck.xml: state 520, every ConnectedDrive tile
@@ -1898,11 +1919,13 @@ void loadDrivePad() {
     char text[16];
     int n = nbte::deckRead(kDrivePadPath, text, sizeof text);
     for (int i = 0; i < n && text[i] >= '0' && text[i] <= '9'; i++) g_drivePad = g_drivePad * 10 + text[i] - '0';
+    if (g_drivePad == kRoutePad) g_drivePad = kStockPad;   // a choice until 1.6.48
 }
 
 void markPadRows(unsigned service) {
     loadDrivePad();
     padEntry(service, kAppsPad, 10, !g_commApps);
+    padEntry(service, kRoutePad, 10, false);
     if (g_drivePad) padEntry(service, g_drivePad, 5, true);
 }
 
@@ -1954,10 +1977,11 @@ int onSetActivePad(unsigned service, unsigned pad, unsigned a, unsigned b) {
     alog("options row: pad %u", id);
     int rc = reinterpret_cast<SetActivePad>(kSetActivePad)(service, pad, a, b);
     g_drivePad = id;
-    char text[16];
+    char text[16], saved[16];
     snprintf(text, sizeof text, "%u", id);
-    saveText(kDrivePadPath, text);
-    if (id == kStockPad) reinterpret_cast<void (*)(unsigned, unsigned)>(kShowReplacement)(service, kConnectedDrive);
+    int have = nbte::deckRead(kDrivePadPath, saved, sizeof saved);   // asked for at every start: no needless write
+    if (have != static_cast<int>(strlen(text)) || memcmp(saved, text, have)) saveText(kDrivePadPath, text);
+    if (id == kStockPad) clearTile(kConnectedDrive);
     markPadRows(service);
     return rc;
 }
