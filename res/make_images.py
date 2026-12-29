@@ -2,8 +2,8 @@
 """Build Deck_ALL_Images.zip (Deck.manifest ImageDBFile): the site's app icons as <ImageID>.png for the native
 Add apps lists (addapps_view=native). The pictures come from build/aa_images (tests/aa_images.c), which draws them
 from src/aa_icons.h exactly as the Add apps renderer does; ImageID = index in AA_ICONS + 1 (aa_icon_image).
-In the monorepo the same icons go to ../apps-menu/res/app_icons.zip too: the Apps plugin shows the window in its own
-lists and needs them in its own ImageDB at the same ids (its public repository builds from that copy).
+In the monorepo the same icons go to res/app_icons.zip of ../apps-menu and ../themes too: those plugins show the window
+in their own lists and need them in their own ImageDB at the same ids (their public repositories build from the copies).
 The "App Installer" row in ConnectedDrive gets its icon as Weather's: ENTRY_ICON, drawn by nbte.lineicon.
 Usage: python3 res/make_images.py [builddir]   (default: build/; build/aa_images must exist)
 """
@@ -32,10 +32,11 @@ def main():
             for name in names:
                 archive.write(os.path.join(folder, name), name)
             archive.writestr("%d.png" % ENTRY_ICON, lineicon.icon_png("installer"))
-    apps_copy = os.path.join(HERE, "..", "..", "apps-menu", "res", "app_icons.zip")
-    if os.path.isdir(os.path.dirname(apps_copy)) and not same_icons(path, apps_copy):
-        shutil.copyfile(path, apps_copy)
-        print("updated %s" % apps_copy)
+    for app in ("apps-menu", "themes"):
+        copy = os.path.join(HERE, "..", "..", app, "res", "app_icons.zip")
+        if os.path.isdir(os.path.dirname(copy)) and not same_icons(path, copy):
+            shutil.copyfile(path, copy)
+            print("updated %s" % copy)
     print("wrote %s (%d icons)" % (path, len(names)))
 
 

@@ -31,6 +31,7 @@ within five seconds. Pair new device is also on the main screen.
   its actions.
   Installed apps have Update and Remove actions. Confirm removal with a second press. While an app is being
   installed or updated its button shows the progress ("Updating 15%"), then "Installed" or "Updated".
+- The **More themes** button of the Themes app opens the same list with themes only (1.6.51).
 - Settings > App store view switches Add apps between the list and tiles (1.6.42). Tiles are a page with an icon, a
   name and a status per app, shown by the Browser app; a press opens the same native card, which does the work. The
   Options button on the page leads to Settings. Without Browser or its engine Add apps stays a list. The choice is

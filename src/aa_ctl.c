@@ -45,9 +45,13 @@ static int line_field(const char *p, int field, char *out, size_t n) {
 
 int aa_ctl_community(const char *id) { return !strncmp(id, "nf-", 3) || !strncmp(id, "m-", 2); }
 
-/* a catalog line belongs to the store's shown tab */
+/* a theme's own package, the only kind the Themes app shows and adds */
+static int is_theme(const char *id) { return !strncmp(id, "Theme_", 6); }
+
+/* a catalog line belongs to the store's shown tab, or to the list of themes */
 static int in_tab(const AaCtl *a, const char *line) {
-    char tab[4];
+    char tab[4], id[40];
+    if (a->themes) return line_field(line, 1, id, sizeof id) == 0 && is_theme(id);
     line_field(line, 6, tab, sizeof tab);
     return (strcmp(tab, "c") == 0) == (a->tab == 1);
 }
@@ -71,7 +75,7 @@ static const char *local_line(const AaCtl *a, const char *id) {
 /* Apps itself (its own list opening it loops) and App Installer (the list's first tile): never a row of Apps. Nor a
  * theme's own package (Theme_<name>): it has no screen, the Themes app shows it; App Installer can remove it. */
 int aa_ctl_hidden_in_apps(const char *id) {
-    return !strcmp(id, "Apps") || !strcmp(id, "Deck") || !strncmp(id, "Theme_", 6);
+    return !strcmp(id, "Apps") || !strcmp(id, "Deck") || is_theme(id);
 }
 
 /* start of the row-th shown "app" line, 0 when none. Apps: only the installed apps (2026-12-18, owner: apps not
@@ -322,6 +326,7 @@ static void to_store(AaCtl *a) {
 /* the first tile: the store (apps mode), Connect, or Settings once paired or unknown */
 static void press_lead(AaCtl *a) {
     if (a->mode != AA_MODE_STORE) { to_store(a); return; }
+    if (a->themes && (!aa_ctl_known(a) || aa_ctl_paired(a))) return;
     if (!aa_ctl_known(a) || aa_ctl_paired(a)) { a->action = AA_ACT_SETTINGS; a->open = 0; return; }
     a->action = AA_ACT_PAIR;
     a->card = AA_CARD_CONNECT;
@@ -491,10 +496,11 @@ static void open_cmd(AaCtl *a, const char *arg) {
     a->from_grid = 0;
     a->hm.edit = a->hm.card = 0;
     a->tab = 0;
+    a->themes = !strcmp(arg, "themes");
     a->home = !strncmp(arg, "home", 4);
     a->mode = a->home ? AA_MODE_HOME : !strncmp(arg, "apps", 4) ? AA_MODE_APPS : AA_MODE_STORE;
     /* the HMI list opens on its first row and turns no higher: the store starts on its first tab, so both are reached */
-    a->sel = a->mode == AA_MODE_STORE && aa_ctl_paired(a) ? -AA_TABS : 0;
+    a->sel = a->mode == AA_MODE_STORE && aa_ctl_paired(a) ? (a->themes ? 1 : -AA_TABS) : 0;
     if (!strncmp(arg, "running", 7)) { to_running(a); return; }   /* a shortcut: Back leads to Apps */
     snprintf(a->want, sizeof a->want, "catalog");    /* apps mode too: the Update buttons need the latest versions */
     if (!strncmp(arg, "apps @", 6) || !strncmp(arg, "home @", 6)) {   /* the HMI list kept row N (Back from an app) */
@@ -540,7 +546,7 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now) {
         if (!strcmp(cmd, "tapback") && !a->card && !(a->mode == AA_MODE_STORE && a->from_apps)
             && a->mode != AA_MODE_RUNNING && !(a->mode == AA_MODE_HOME && a->hm.edit) && !a->from_home) {
             a->open = 0;                             /* the header of the first level: the window goes */
-            a->action = a->mode == AA_MODE_STORE ? AA_ACT_SETTINGS : AA_ACT_NONE;
+            a->action = a->mode == AA_MODE_STORE && !a->themes ? AA_ACT_SETTINGS : AA_ACT_NONE;
         } else back_cmd(a);
     } else if (!strncmp(cmd, "ring ", 5)) ring(a, (int)strtol(cmd + 5, 0, 10));
     else if (!strncmp(cmd, "tapb ", 5)) {
@@ -566,7 +572,7 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now) {
             return;
         }
         if (a->card || sel < -AA_TABS || sel >= aa_ctl_rows(a)) return;
-        if (sel < 0 && !(a->mode == AA_MODE_STORE && aa_ctl_paired(a))) return;
+        if (sel < 0 && (a->themes || !(a->mode == AA_MODE_STORE && aa_ctl_paired(a)))) return;
         if (sel < 0) { a->tab = sel + AA_TABS; a->sel = sel; return; }   /* the knob goes on from the tab */
         a->sel = sel;
         press_tiles(a);
@@ -598,13 +604,14 @@ static int model_apps(const AaCtl *a, char *out, size_t n) {
     char f[9][404];
     for (int r = 0; app_line(a, r) && k < (int)n; r++) {
         for (int i = 1; i <= 8; i++) aa_ctl_field(a, r, i, f[i], sizeof f[i]);
+        const char *name = a->themes && !strncmp(f[2], "Theme: ", 7) ? f[2] + 7 : f[2];   /* all of them are */
         const char *mine = local_line(a, f[1]);
         char count[8], reason[41], extra[52] = "";
         if (mine && !line_field(mine, 5, count, sizeof count) && count[0] && strcmp(count, "0")) {
             line_field(mine, 6, reason, sizeof reason);
             snprintf(extra, sizeof extra, "\t%s\t%s", count, reason);
         }
-        k += snprintf(out + k, n - (size_t)k, "app\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s\n", f[1], f[2], f[3],
+        k += snprintf(out + k, n - (size_t)k, "app\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s\n", f[1], name, f[3],
                       f[4][0] ? f[4] : "-", f[5], f[7], f[8], extra);
     }
     return k;
@@ -686,7 +693,7 @@ int aa_ctl_model(const AaCtl *a, char *out, size_t n) {
     if (k < (int)n) k += model_apps(a, out + k, n - (size_t)k);
     ADD("view\t%s\nsel\t%d\nbutton\t%d\nprogress\t%d\n", views[a->card], a->sel, aa_ctl_button(a), a->progress);
     if (a->mode == AA_MODE_APPS) ADD("mode\tapps\n");
-    else if (a->mode == AA_MODE_HOME) ADD("mode\thome\n");
+    else if (a->themes) ADD("mode\tthemes\n");
     else if (aa_ctl_known(a) && aa_ctl_paired(a)) ADD("tabs\t%s\t%s\ntab\t%d\n", TAB_NAMES[0], TAB_NAMES[1], a->tab);
     if (a->card == AA_CARD_APP && k < (int)n) k += model_card(a, out + k, n - (size_t)k);
     if (a->restart) ADD("restart\t%d\n", a->restart);

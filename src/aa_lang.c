@@ -30,6 +30,8 @@ static const AaWord RU[] = {
     {"Connect this car to your nbte.online account first", "Сначала привяжите автомобиль к аккаунту nbte.online"},
     {"No internet: the apps come from your nbte.online account",
      "Нет интернета: приложения приходят из аккаунта nbte.online"},
+    {"No internet: themes come from nbte.online", "Нет интернета: темы приходят с nbte.online"},
+    {"No more themes for this car yet", "Для этого автомобиля других тем пока нет"},
     {"Loading the catalog...", "Загрузка каталога..."},
     {"nbte.online apps", "Приложения nbte.online"},
     {"Community apps", "Приложения сообщества"},

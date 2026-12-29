@@ -84,6 +84,7 @@ typedef struct {
     int list_layout;                         /* the plain list instead of the icon grid (deck.conf addapps_view=list) */
     int online;                              /* deck-qnx: the sync with nbte.online works (before any catalog) */
     int home;                                /* opened as the home screen: Back from the store returns to it */
+    int themes;                              /* opened by the Themes app: the store with only the theme packages */
     int from_grid;                           /* the store card was opened from the tiles page: Back asks for it */
     int from_home;                           /* Apps opened from Home's "#apps" tile: Back returns to Home */
     char running[AA_RUN_CAP];                /* mode RUNNING: "app <TAB> KB <TAB> percent" lines (aa_procs_lines) */

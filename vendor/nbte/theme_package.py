@@ -385,8 +385,8 @@ def flat_name(package, name):
     return "%s--%08x%s" % (theme_id[:MAX_FLAT_NAME - 14], zlib.crc32(name.encode("utf-8")), extension)
 
 
-def flat_text(package, variant=None):
-    """The flat file of a theme's base or of one variant."""
+def flat_text(package, variant=None, pack=PACK_FILE):
+    """The flat file of a theme's base or of one variant; `pack` names the tar its pictures are in."""
     colours, pictures = resolve(package, variant)
     layer = package["variants"][variant] if variant is not None else package
     title = package["name"] if variant is None else "%s %s" % (package["name"], variant)
@@ -401,7 +401,7 @@ def flat_text(package, variant=None):
         lines.append(("layout", "notifications"))
     lines += [("colour", name, "#%08X" % theme.parse_colour(text)) for name, text in colours.items()]
     if not all(is_tint(name) for name in pictures.values()):
-        lines.append(("pack", flat_name(package, PACK_FILE)))
+        lines.append(("pack", flat_name(package, pack)))
     lines += [("tint", ROLES[role].tail, "#%08X" % theme.parse_colour(name)) if is_tint(name)
               else ("picture", ROLES[role].tail, packed_name(name)) for role, name in pictures.items()]
     return "".join("\t".join(line) + "\n" for line in lines)
@@ -449,10 +449,30 @@ def flat_files(package, folder):
     return files
 
 
-def write_flat(package, folder, out):
-    """Writes the flat form of a checked theme into OUT; returns the names of the files."""
+def flat_variant(package, folder, variant):
+    """{name: bytes} of one variant alone, with only the pictures it shows. Its tar has a name of its own: an app that
+    shipped the whole theme before keeps the old tar and the other variants on the car, and both must go on working."""
+    if variant not in (package.get("variants") or {}):
+        raise ThemeError("%s has no variant %s" % (package["name"], variant))
+    pack, pictures = "%s-%s" % (slug(variant), PACK_FILE), {}
+    files = {flat_name(package, slug(variant) + ".theme"): flat_text(package, variant, pack).encode("utf-8")}
+    for role, name in resolve(package, variant)[1].items():
+        if not is_tint(name):
+            with open(picture_path(folder, name), "rb") as handle:
+                _add(pictures, packed_name(name), stored(role, handle.read()))
+    preview = package["variants"][variant].get("preview", package.get("preview"))
+    if preview:
+        with open(picture_path(folder, preview), "rb") as handle:
+            _add(files, flat_name(package, preview), handle.read())
+    if pictures:
+        files[flat_name(package, pack)] = pack_pictures(pictures)
+    return files
+
+
+def write_flat(package, folder, out, variant=None):
+    """Writes the flat form of a checked theme, or of one variant, into OUT; returns the names of the files."""
+    files = flat_files(package, folder) if variant is None else flat_variant(package, folder, variant)
     os.makedirs(out, exist_ok=True)
-    files = flat_files(package, folder)
     for name, data in files.items():
         with open(os.path.join(out, name), "wb") as handle:
             handle.write(data)

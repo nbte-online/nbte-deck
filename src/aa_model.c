@@ -73,6 +73,7 @@ static void parse_value(AaModel *m, const char *key, const char *val) {
     else if (!strcmp(key, "button")) m->button = to_int(val);
     else if (!strcmp(key, "progress")) m->progress = to_int(val);
     else if (!strcmp(key, "restart")) m->restart = to_int(val);
+    else if (!strcmp(key, "mode") && !strcmp(val, "themes")) m->themes = 1;
     else if (!strcmp(key, "mode")) m->apps_mode = !strcmp(val, "apps") ? 1 : !strcmp(val, "home") ? 2
                                                    : !strcmp(val, "running") ? AA_LIST_RUNNING : 0;
     else if (!strcmp(key, "free")) m->free_mb = to_int(val);
@@ -156,6 +157,8 @@ const char *aa_empty_text(const AaModel *m) {
     if (m->apps_mode) return "No apps installed yet";
     if (m->ntabs && m->tab == 1) return "No community apps for this car yet";
     if (aa_connect_lead(m)) return "Connect this car to your nbte.online account first";
+    if (m->themes && strcmp(m->link, "wait"))
+        return m->link[0] ? "No internet: themes come from nbte.online" : "No more themes for this car yet";
     return !strcmp(m->link, "offline") ? "No internet: the apps come from your nbte.online account"
                                        : "Loading the catalog...";
 }
@@ -343,8 +346,10 @@ static int list_rows(const AaModel *m, AaRow *rows, int cap) {
         n = row_add(rows, n, cap, AA_ROW_INFO, 0, aa_tr(m->tab == 1 ? "From other developers"
                                                                      : "Made and checked by nbte.online"), 0);
     }
-    n = row_add(rows, n, cap, AA_ROW_TAP, 0, aa_tr(aa_lead_name(m)), 0);
-    if (n) rows[n - 1].image = aa_icon_image(aa_lead_icon(m));
+    if (!m->themes || aa_connect_lead(m)) {          /* App Installer's settings are not the Themes app's business */
+        n = row_add(rows, n, cap, AA_ROW_TAP, 0, aa_tr(aa_lead_name(m)), 0);
+        if (n) rows[n - 1].image = aa_icon_image(aa_lead_icon(m));
+    }
     for (int i = 0; i < m->napps; i++) {
         char line[AA_ROW_TEXT];
         app_line(&m->apps[i], m->apps_mode != 0, line);
@@ -355,7 +360,7 @@ static int list_rows(const AaModel *m, AaRow *rows, int cap) {
         n = row_add(rows, n, cap, AA_ROW_TAP, aa_running_row(m), aa_tr("Running"), 0);
         rows[n - 1].image = own_image("_status");
     }
-    if (m->restart && n < cap) {
+    if (m->restart && !m->themes && n < cap) {       /* a theme needs none */
         n = row_add(rows, n, cap, AA_ROW_TAP, aa_restart_row(m),
                     aa_tr(m->restart == 2 ? "Restarting iDrive..." : "Restart iDrive now"), 0);
         rows[n - 1].image = own_image("_restart");

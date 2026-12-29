@@ -338,6 +338,55 @@ static int native_rows(const AaCtl *a, AaRow *rows, int *focus) {
     return n;
 }
 
+/* "open themes": the Themes app adds themes with this window, so it holds the theme packages and nothing else */
+static void test_themes_mode(void) {
+    static AaCtl a;
+    static AaRow rows[AA_MAX_ROWS];
+    int focus;
+    aa_ctl_init(&a);
+    a.online = 1;
+    aa_ctl_command(&a, "open themes", 0);
+    CHECK(a.open && !strcmp(a.want, "catalog") && has(&a, "mode\tthemes\n") && has(&a, "link\twait\n"));
+    int n = native_rows(&a, rows, &focus);
+    CHECK(n == 1 && rows[0].kind != AA_ROW_TAP);          /* loading: no Settings and no tabs to press */
+    a.online = 0;
+    n = native_rows(&a, rows, &focus);
+    CHECK(n >= 1 && !strncmp(rows[0].text, "No internet: themes", 19));
+    aa_ctl_command(&a, "press", 0);
+    CHECK(a.action == AA_ACT_NONE);                       /* App Installer's settings stay in App Installer */
+
+    a.online = 1;
+    aa_ctl_no_owner(&a);                                  /* not linked: the way to link is here */
+    n = native_rows(&a, rows, &focus);
+    CHECK(n >= 1 && rows[0].kind == AA_ROW_TAP && rows[0].arg == 0);
+    aa_ctl_command(&a, "tap 0", 0);
+    CHECK(a.card == AA_CARD_CONNECT && a.action == AA_ACT_PAIR);
+    a.action = AA_ACT_NONE;
+    aa_ctl_command(&a, "close", 0);
+
+    snprintf(a.cat, sizeof a.cat, "%s\napp\tTheme_gold\tTheme: Gold\tgold\t-\t1.0.1"
+             "\napp\tTheme_jdm\tTheme: JDM\tjdm\t1.0.0\t1.0.1", CATALOG);
+    aa_ctl_command(&a, "open themes", 0);
+    CHECK(aa_ctl_count(&a) == 2 && a.sel == 1 && !has(&a, "tabs\t") && !has(&a, "HeroSwap"));
+    a.restart = 1;                                        /* another app's restart is not this list's row */
+    n = native_rows(&a, rows, &focus);
+    CHECK(n == 2 && rows[0].arg == 1 && rows[1].arg == 2 && focus == 0);
+    CHECK(strstr(rows[0].text, "Gold") == rows[0].text && !strstr(rows[1].text, "Theme:"));
+    aa_ctl_command(&a, "tap -1", 0);
+    CHECK(a.sel == 1 && a.tab == 0 && !a.card);
+    aa_ctl_command(&a, "tap 1", 0);
+    CHECK(a.card == AA_CARD_APP && aa_ctl_level(&a) == 1);
+    aa_ctl_command(&a, "press", 0);
+    CHECK(!strcmp(a.want, "install Theme_gold"));
+    a.want[0] = 0;
+    aa_ctl_command(&a, "back", 0);
+    CHECK(a.open && !a.card && a.themes && aa_ctl_level(&a) == 0);
+    aa_ctl_command(&a, "tapback", 0);
+    CHECK(!a.open && a.action == AA_ACT_NONE);
+    aa_ctl_command(&a, "open", 0);                        /* App Installer's own list is whole again */
+    CHECK(!a.themes && aa_ctl_count(&a) == 4 && has(&a, "HeroSwap"));
+}
+
 static void test_home_arrange(AaCtl *a);
 
 /* what pidin -F "%a|%n|%d|" prints on a unit: a heading, its own complaints, stock programs, ours */
@@ -631,6 +680,7 @@ int main(void) {
     test_action_icons();
     test_deck_rows();
     test_versions();
+    test_themes_mode();
     aa_ctl_init(&a);
     aa_ctl_command(&a, "open", 0);
     CHECK(!strcmp(a.want, "catalog"));

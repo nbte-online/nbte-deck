@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.50"
+#define DECK_VERSION "1.6.51"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -2934,7 +2934,7 @@ static void aa_catalog(void) {
     aa_cloud_now();
 }
 
-/* "aa open [apps[:APP| @N]|store:APP|home|running] [native] | close | back | press" from the Deck and Apps
+/* "aa open [apps[:APP| @N]|store:APP|home|running|themes] [native] | close | back | press" from the Deck and Apps
  * screens; "native"
  * comes from a plugin that shows the window in its own HMI lists: no renderer for this opening, the list layout,
  * the rows in aa_rows. The word goes before the command is handled, so every opening has a native form. */
@@ -2957,7 +2957,8 @@ static void aa_command(const char *cmd) {
     }
     snprintf(before, sizeof before, "%s", g_aa.want);
     int opening = !strcmp(cmd, "open") || !strncmp(cmd, "open apps", 9) || !strncmp(cmd, "open home", 9)
-                  || !strncmp(cmd, "open running", 12) || !strncmp(cmd, "open store:", 11);
+                  || !strncmp(cmd, "open running", 12) || !strncmp(cmd, "open store:", 11)
+                  || !strcmp(cmd, "open themes");
     if (!opening) aa_ring_step(now);                 /* the last notches first: a quick turn + press hits the right tile */
     if (!strcmp(cmd, "press") && g_aa_pid) {
         aa_tap_take(tap, sizeof tap);

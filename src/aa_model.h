@@ -53,6 +53,7 @@ typedef struct {
     int code_s;                                              /* seconds the code is still good for */
     int free_mb;                                            /* running: the unit's free memory */
     int apps_mode, ntabs, tab, nbuttons;                     /* apps_mode: AA_LIST_* */
+    int themes;                                              /* the store shows only themes, for the Themes app */
     int edit;                                                /* Home: 1 arranging, 2 moving a tile */
     char tabs[AA_MAX_TABS][24], buttons[AA_MAX_BUTTONS][24];
 } AaModel;

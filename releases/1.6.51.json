@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.51",
+  "sha256": "7f0d19c8173ca8365311159e707a414d2c46c4b37320637b4c041ceb3408e9a4",
+  "bytes": 1013970,
+  "files": 16,
+  "released": "2026-12-29",
+  "notes": [
+    "A window with themes only, which the More themes button of the Themes app opens."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "8d8e7d3114c1235abd7ec016ec4c076de4a4b6b2"
+}

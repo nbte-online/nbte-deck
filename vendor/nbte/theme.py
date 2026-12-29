@@ -216,9 +216,9 @@ def load_theme(path):
     return colours
 
 
-def check_command(path, flat_out=None, pack_out=None):
+def check_command(path, flat_out=None, pack_out=None, variant=None):
     """`check`, `flat` and `pack`: prints every problem of a theme package; a good one is written to flat_out in the
-    flat form or to pack_out as an installable package, if one is given."""
+    flat form (`variant`: that one alone) or to pack_out as an installable package, if one is given."""
     from nbte import theme_package, theme_share
     try:
         package, folder = theme_package.read(path)
@@ -233,7 +233,11 @@ def check_command(path, flat_out=None, pack_out=None):
     if problems:
         return 1
     if flat_out is not None:
-        print("\n".join(theme_package.write_flat(package, folder, flat_out)))
+        try:
+            print("\n".join(theme_package.write_flat(package, folder, flat_out, variant)))
+        except theme_package.ThemeError as error:
+            print(error, file=sys.stderr)
+            return 1
         return 0
     if pack_out is not None:
         name, data = theme_share.pack(package, folder)
@@ -285,6 +289,7 @@ def _parser():
     flat = commands.add_parser("flat", help="write a theme for the Themes app of the head unit")
     flat.add_argument("theme")
     flat.add_argument("--out", required=True)
+    flat.add_argument("--variant", help="only this variant, with the pictures it shows")
     packing = commands.add_parser("pack", help="write a theme as a package of its own, Theme_<name>.nbtpkg")
     packing.add_argument("theme")
     packing.add_argument("--out", required=True)
@@ -302,7 +307,7 @@ def main(argv=None):
     if args.command == "check":
         return check_command(args.theme)
     if args.command == "flat":
-        return check_command(args.theme, flat_out=args.out)
+        return check_command(args.theme, flat_out=args.out, variant=args.variant)
     if args.command == "pack":
         return check_command(args.theme, pack_out=args.out)
     if args.command == "new":
