@@ -539,7 +539,7 @@ static void card_buttons(NbteCanvas *c, NbteFont *f, const AaModel *m) {
         const char *label = aa_button_label(m, k);
         int x, y, w;
         button_rect(c, k, &x, &y, &w);
-        button(c, f, x, y, w, label, k == 0 && strcmp(label, "Back"), m->button == k);
+        button(c, f, x, y, w, aa_button_text(m, k), k == 0 && strcmp(label, "Back"), m->button == k);
     }
 }
 

@@ -31,6 +31,7 @@ int nl_run(const char *const argv[], const char *const env[], const char *input,
 int nl_spawn(const char *const argv[], const char *const env[]);
 int nl_pid_alive(int pid);
 void nl_pid_stop(int pid);                      /* SIGTERM, up to 2 s, then SIGKILL; reaps it */
+void nl_pid_stop_in(int pid, int ms);           /* the same with another time to end by itself */
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,35 @@
+{
+  "version": "1.6.50",
+  "sha256": "67ba796da2a5946e1ebe8cb0c08ad946a68448ff22b0675f9da485e53d7234a8",
+  "walked": "2026-12-29",
+  "pressed": [
+    "Review queue",
+    "button 700, its text comes from the app",
+    "button 701, its text comes from the app",
+    "button 702, its text comes from the app",
+    "button 703, its text comes from the app",
+    "Cancel queue",
+    "button 704, its text comes from the app",
+    "button 705, its text comes from the app",
+    "button 706, its text comes from the app",
+    "button 707, its text comes from the app",
+    "Approve ticked",
+    "Open App Installer",
+    "Deny",
+    "Approve",
+    "Cancel",
+    "Pair new device",
+    "Settings",
+    "Add apps",
+    "Open"
+  ],
+  "skipped": {
+    "Add apps": "The same Add apps with addapps_view=list; hidden with the default view"
+  },
+  "stand_ins": [
+    "The paired device is installer/deck_client.py on this computer; its requests are the real ones."
+  ],
+  "only_car": [
+    "How long an install takes over the car's internet."
+  ]
+}

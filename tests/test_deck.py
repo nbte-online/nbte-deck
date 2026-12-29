@@ -572,6 +572,16 @@ class DeckTest(unittest.TestCase):
                         "vendor/netlink/nl_core.c", "-o", exe], cwd=DECK, check=True)
         subprocess.run([exe], cwd=self.tmp, check=True)
 
+    def test_app_installer_states(self):
+        """The App Installer's lists, cards and buttons (tests/aa_ctl_host.c), the ones build.sh checks too."""
+        exe = os.path.join(self.tmp, "aa_ctl")
+        subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-D_DARWIN_C_SOURCE", "-Ivendor/nbte/c", "-Isrc",
+                        "tests/aa_ctl_host.c", "src/aa_ctl.c", "src/aa_home.c", "src/aa_ui.c", "src/aa_model.c",
+                        "src/aa_lang.c", "src/aa_procs.c", "vendor/nbte/c/nbte_ttf.c", "vendor/nbte/c/nbte_draw.c",
+                        "-lm", "-o", exe], cwd=DECK, check=True)
+        done = subprocess.run([exe], cwd=self.tmp, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_speller_keys(self):
         exe = os.path.join(self.tmp, "speller_keys")
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ivendor/nbte/c", "-Isrc",

@@ -29,7 +29,8 @@ within five seconds. Pair new device is also on the main screen.
   source (1.6.39; before, Official and Community tabs). Its icon is two arrows, and every action row (Install,
   Update, Open, Remove, Back, Restart iDrive) has an icon in the style of the app tiles. Open an app's card to see
   its actions.
-  Installed apps have Update and Remove actions. Confirm removal with a second press.
+  Installed apps have Update and Remove actions. Confirm removal with a second press. While an app is being
+  installed or updated its button shows the progress ("Updating 15%"), then "Installed" or "Updated".
 - Settings > App store view switches Add apps between the list and tiles (1.6.42). Tiles are a page with an icon, a
   name and a status per app, shown by the Browser app; a press opens the same native card, which does the work. The
   Options button on the page leads to Settings. Without Browser or its engine Add apps stays a list. The choice is

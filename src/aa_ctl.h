@@ -78,6 +78,7 @@ typedef struct {
     char want[48];                           /* for the next sync, "" = nothing */
     char consent[33];                        /* app the owner pressed Install for, "" = none */
     long consent_until;
+    char job[33];                            /* app of the last Install / Update press: its button shows the percent */
     int consent_left;                        /* installs the consent still covers */
     int restart;                             /* 0 nothing installed yet, 1 the restart row is offered, 2 pressed */
     int list_layout;                         /* the plain list instead of the icon grid (deck.conf addapps_view=list) */
@@ -141,6 +142,9 @@ int aa_ctl_field(const AaCtl *a, int row, int field, char *out, size_t n);
 int aa_ctl_buttons(const AaCtl *a, int *out);
 /* the selected app has no screen (headless=yes): its tile shows its card, no Open */
 int aa_ctl_headless(const AaCtl *a);
+/* The app just installed works without a restart: Open takes the Installed slot. An app without a screen keeps
+ * Installed there, else Remove would slide under the focus. */
+void aa_ctl_ready(AaCtl *a);
 /* The focused button: an index into aa_ctl_buttons, AA_BUTTON_LAST and other values out of range clamped. */
 int aa_ctl_button(const AaCtl *a);
 /* How deep the window is, for the plugin's HMI states: 0 the tiles, 1 a card or the store opened from apps, 2 both. */

@@ -18,6 +18,9 @@ struct sockaddr_in { uint8_t sin_len; uint8_t sin_family; uint16_t sin_port; str
 struct hostent { char *h_name; char **h_aliases; int h_addrtype; int h_length; char **h_addr_list; };
 struct timespec { long tv_sec; long tv_nsec; };
 
+struct sockaddr_un { uint8_t sun_len; uint8_t sun_family; char sun_path[104]; };
+
+#define AF_UNIX       1
 #define AF_INET       2
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
@@ -25,6 +28,7 @@ struct timespec { long tv_sec; long tv_nsec; };
 #define SO_ERROR      0x1007
 
 int socket(int domain, int type, int proto);
+int bind(int fd, const struct sockaddr *a, socklen_t n);
 int connect(int fd, const struct sockaddr *a, socklen_t n);
 int getsockname(int fd, struct sockaddr *a, socklen_t *n);
 int getsockopt(int fd, int level, int name, void *v, socklen_t *n);

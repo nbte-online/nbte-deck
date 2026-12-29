@@ -17,6 +17,14 @@
 
 #define STATUS_EVERY 10
 #define SCAN_EVERY 60
+#define RATE_EVERY 10
+#define NOTE_EVERY 300
+
+/* what crossed the link: for the log, which shows whether slow internet is bytes lost on the serial line */
+typedef struct {
+    unsigned long to_esp, from_esp, damaged, bytes, best;   /* bytes: from the ESP32 in this RATE_EVERY; best: B/s */
+    long since;
+} Traffic;
 
 static int write_all(int fd, const unsigned char *p, int n) {
     while (n > 0) {
@@ -57,6 +65,30 @@ static void on_reply(const unsigned char *data, int n, int *online) {
     nl_write_private(path, text);
 }
 
+/* one complete frame from the ESP32 */
+static void on_frame(const unsigned char *frame, int len, int tun, Traffic *t, int *online) {
+    if (frame[0] == 'R') on_reply(frame + 1, len - 1, online);
+    if (frame[0] != 'P') return;
+    if (!nl_packet_whole(frame + 1, len - 1)) { t->damaged++; return; }
+    if (write(tun, frame + 1, (size_t)(len - 1)) <= 0) return;
+    t->from_esp++;
+    t->bytes += (unsigned long)(len - 1);
+}
+
+static void measure(Traffic *t, long now) {
+    if (now - t->since < RATE_EVERY) return;
+    unsigned long rate = t->bytes / (unsigned long)(now - t->since);
+    if (rate > t->best) t->best = rate;
+    t->bytes = 0;
+    t->since = now;
+}
+
+static void note(Traffic *t) {
+    nl_log("slip: packets to esp32 %lu, from esp32 %lu, damaged on the way %lu, best %lu KB/s", t->to_esp,
+           t->from_esp, t->damaged, t->best / 1024);
+    t->best = 0;
+}
+
 int nl_slip_run(const char *tty_path, const char *tun_path) {
     static unsigned char buf[NL_SLIP_MAX + 16];
     static NlSlip in;
@@ -66,9 +98,9 @@ int nl_slip_run(const char *tty_path, const char *tun_path) {
     int tun = open(tun_path, O_RDWR);
     if (tun < 0) { nl_log("slip: cannot open %s", tun_path); close(tty); return 1; }
     nl_log("slip: %s <-> %s", tty_path, tun_path);
-    unsigned long to_esp = 0, from_esp = 0;
+    Traffic traffic = {0, 0, 0, 0, 0, nl_now_ms() / 1000};
     int online = 0;
-    long last_status = 0, last_scan = -SCAN_EVERY, last_cmd = 0, last_note = 0;
+    long last_status = 0, last_scan = -SCAN_EVERY, last_cmd = 0, last_note = traffic.since;
     send_cmd(tty, "status");
     for (;;) {
         struct pollfd p[2] = {{tty, NL_POLLIN, 0}, {tun, NL_POLLIN, 0}};
@@ -79,20 +111,15 @@ int nl_slip_run(const char *tty_path, const char *tun_path) {
             if (n <= 0) { nl_log("slip: serial port closed"); break; }
             for (int i = 0; i < n; i++) {
                 int len = nl_slip_feed(&in, buf[i]);
-                if (len < 2) continue;
-                if (in.buf[0] == 'P') {
-                    if (write(tun, in.buf + 1, (size_t)(len - 1)) > 0) from_esp++;
-                } else if (in.buf[0] == 'R') {
-                    on_reply(in.buf + 1, len - 1, &online);
-                }
+                if (len >= 2) on_frame(in.buf, len, tun, &traffic, &online);
             }
         }
         if (p[1].revents) {
             int n = (int)read(tun, buf, sizeof buf);
-            if (n > 0 && send_frame(tty, 'P', buf, n) == 0) to_esp++;
+            if (n > 0 && send_frame(tty, 'P', buf, n) == 0) traffic.to_esp++;
             else if (n <= 0) { nl_log("slip: %s closed", tun_path); break; }
         }
-        long now = (long)time(0);
+        long now = nl_now_ms() / 1000;
         if (now != last_cmd) {                                /* once a second: a command from the daemon */
             last_cmd = now;
             nl_state_path(path, sizeof path, "esp-cmd");
@@ -105,11 +132,10 @@ int nl_slip_run(const char *tty_path, const char *tun_path) {
         }
         if (now - last_status >= STATUS_EVERY) { last_status = now; send_cmd(tty, "status"); }
         if (!online && now - last_scan >= SCAN_EVERY) { last_scan = now; send_cmd(tty, "scan"); }
-        if (now - last_note >= 300) {
-            last_note = now;
-            nl_log("slip: packets to esp32 %lu, from esp32 %lu", to_esp, from_esp);
-        }
+        measure(&traffic, now);
+        if (now - last_note >= NOTE_EVERY) { last_note = now; note(&traffic); }
     }
+    note(&traffic);
     close(tun);
     close(tty);
     return 1;

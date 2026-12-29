@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.50",
+  "sha256": "67ba796da2a5946e1ebe8cb0c08ad946a68448ff22b0675f9da485e53d7234a8",
+  "bytes": 1012090,
+  "files": 16,
+  "released": "2026-12-29",
+  "notes": [
+    "Install and Update buttons show the progress (Updating 15%), then Installed or Updated."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "f44f84d7c0196878a91c868f5110d514a7cee82f"
+}

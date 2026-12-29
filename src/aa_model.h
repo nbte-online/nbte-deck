@@ -81,6 +81,8 @@ const char *aa_empty_text(const AaModel *m);
 /* a card's button k as the renderer labels it: the model's buttons, else Install / Update and Back */
 int aa_button_count(const AaModel *m);
 const char *aa_button_label(const AaModel *m, int k);
+/* its text in the owner's language ("Updating 15%": the word is translated, the number stays); a static buffer */
+const char *aa_button_text(const AaModel *m, int k);
 
 /* The screen as rows of the HMI's own lists (addapps_view=native): one text per row and what a press on it sends to
  * deck-qnx. The list level: tabs, the first tile, the apps, the restart row. A card: name and state, what is going on,

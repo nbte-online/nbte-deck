@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.49"
+#define DECK_VERSION "1.6.50"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -2574,7 +2574,6 @@ static void aa_job_step(long now) {
                      g_aa_community[0] ? g_req.app : g_aa_job);
             snprintf(g_aa.want, sizeof g_aa.want, "catalog");    /* the installed version changed */
             if (!g_aa.restart && !g_installed_ready) g_aa.restart = 1;   /* one restart for all of this visit */
-            if (g_installed_ready) g_aa.installed_sel = 0;               /* the card offers Open at once */
         } else {
             g_aa.progress = -1;
             snprintf(g_aa.error, sizeof g_aa.error, "%s", g_req.msg);
@@ -2583,6 +2582,7 @@ static void aa_job_step(long now) {
         g_aa_job[0] = 0;
         g_aa_req = 0;
         aa_local_scan();                             /* the card says Installed / Updated at once, no second Install */
+        if (g_aa.progress == 100 && g_installed_ready) aa_ctl_ready(&g_aa);
     } else if (!g_aa_req && now - g_aa_job_seen >= 180) {
         g_aa.progress = -1;
         snprintf(g_aa.error, sizeof g_aa.error, "%s", aa_tr("No answer from your account (is the car online?)"));

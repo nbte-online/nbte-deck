@@ -8,6 +8,8 @@
  *   LTE USB    lte-usb    HiLink router over CDC-ECM on the main stack
  *   ESP32 USB  esp-usb    an ESP32-S3 in the car USB port shows up as a USB network (CDC-ECM) device and routes to
  *                         the iPhone hotspot over its own Wi-Fi; NetLink runs its own network stack /nbte for it
+ *   Wi-Fi USB  wifi-stick a USB Wi-Fi stick joins the hotspot; our own driver (wifi/, the wifistick program) serves
+ *                         it and gives its packets to the stack /nbte through a tun interface
  *
  * Parsers for the tool output the daemon reads (coding shell, ifconfig, usb) live here too.
  */
@@ -15,7 +17,7 @@
 #define NL_SETUP_H
 
 enum { NL_PATH_NONE, NL_PATH_BT_PHONE, NL_PATH_WIFI, NL_PATH_ESP_USB, NL_PATH_ESP_BT, NL_PATH_LTE_USB,
-       NL_PATH_USB_SETUP, NL_PATH_COUNT };
+       NL_PATH_USB_SETUP, NL_PATH_STICK, NL_PATH_COUNT };
 
 const char *nl_path_key(int path);              /* "esp-usb", "lte-usb" or "none" */
 const char *nl_path_title(int path);            /* "LTE USB modem" ... ; fits a screen row */
@@ -28,25 +30,37 @@ enum { NL_USB_NCM, NL_USB_MAIN, NL_USB_ECM, NL_USB_MODE, NL_USB_IPHETH, NL_USB_V
 /* Variants that touch the head unit's own network stack or the iPhone's USB mode: skipped unless usb_risky=1 */
 #define NL_USB_RISKY ((1 << NL_USB_MAIN) | (1 << NL_USB_MODE))
 
+/* What the wifistick program says about itself: the first word of <state>/wifistick-status. NONE: it does not run. */
+enum { NL_STICK_NONE, NL_STICK_OFF, NL_STICK_STARTING, NL_STICK_ABSENT, NL_STICK_FAILED, NL_STICK_CHOOSE,
+       NL_STICK_NOT_FOUND, NL_STICK_JOINING, NL_STICK_PASSWORD, NL_STICK_SECURITY, NL_STICK_REFUSED, NL_STICK_SILENT,
+       NL_STICK_ADDRESS, NL_STICK_ONLINE };
+int nl_stick_word(const char *status);          /* "password Wrong password" -> NL_STICK_PASSWORD */
+
 /* What the daemon found on the head unit for the chosen path. */
 typedef struct {
-    int pan_coded;              /* PAN_PROFILE: 1 on, 0 off, -1 not read (yet or failed) */
+    int coded;                  /* the path's coding value (PAN_PROFILE or WLAN_CLIENT): 1 on, 0 off, -1 not read */
     int coding_error;           /* the coding shell did not answer or wrote nothing readable */
-    int coding_written;         /* PAN was written in this boot: the head unit has to restart */
+    int coding_written;         /* the coding was written in this boot: the head unit has to restart */
+    int coding_undone;          /* the last write put the old value back */
+    int coding_unsure;          /* written, but the unit did not say that it stored the change */
+    int coding_wait;            /* confirmed, but the unit is still starting and would drop a change */
+    int coding_lost;            /* the change of an earlier boot was gone after the restart */
     int hotspot_known;          /* hotspot name and password are saved */
     int usb_variant, usb_failed; /* zero-based A..E and failed bit mask */
     int usb_hold;               /* usb-setup: the next variant waits for Try again */
     int usb_present;
     int usb_found;              /* esp-usb: a USB network device is on the bus */
     int usb_stack;              /* esp-usb: a network stack serves it */
-    int joined;                 /* wifi: wpa_supplicant runs for the hotspot */
+    int joined;                 /* wifi: connected to the hotspot, or long enough without a yes to try an address */
+    int join_unsure;            /* wifi: the hotspot has not let us in */
     char iface[16];             /* the path's uplink interface, "" not there */
     char iface_ip[16];          /* its IPv4 address, "" none yet */
     int esp_told;               /* esp-usb: the ESP32 has the hotspot name and password */
     int firewall_open;          /* our pass rule for the interface is loaded */
     int online;                 /* the last internet check went through this path */
     int checked;                /* an internet check finished after the interface got its address */
-    int coding_backup;          /* backups/pan-before.txt exists: the coding change can be undone */
+    int stick;                  /* wifi-stick: NL_STICK_*, what the driver program says */
+    int coding_backup;          /* the value before our first write is saved: the change can be undone */
 } NlFacts;
 
 void nl_facts_init(NlFacts *f);
@@ -54,11 +68,11 @@ void nl_facts_init(NlFacts *f);
 /* What the daemon does for the current step (it rate-limits retries itself). */
 enum {
     NL_ACT_NONE,
-    NL_ACT_READ_CODING,         /* getc PAN_PROFILE */
-    NL_ACT_WRITE_CODING,        /* backup, setc PAN_PROFILE=<on>, store, read back; only after Confirm */
+    NL_ACT_READ_CODING,         /* getc of the path's coding value */
+    NL_ACT_WRITE_CODING,        /* backup, setc <on>, store, was it stored, read back; only after Confirm */
     NL_ACT_USB_STACK,           /* start io-pkt with devnp-ecm.so for the device, prefix /nbte */
     NL_ACT_TELL_ESP,            /* send the hotspot name and password to the ESP32 */
-    NL_ACT_JOIN,                /* start wpa_supplicant for the hotspot */
+    NL_ACT_JOIN,                /* give the hotspot to wpa_supplicant */
     NL_ACT_DHCP,                /* start dhcp.client on the interface */
     NL_ACT_FIREWALL,            /* add "pass quick on <iface>" to the path's pf anchor (runtime) */
     NL_ACT_CHECK                /* ask for an internet check now */
@@ -113,6 +127,16 @@ int nl_coding_group(const char *text, const char *name, char *group, int cap);
 /* The "on" value of `name` among the values the coding shell lists (caflist / dumpc): "GROUP.FUNC.AKTIV=0x01" -> AKTIV,
  * else the first token that names the parameter's active state ("va_PAN_PROFILE", "aktiv", "active"). -> 1 found. */
 int nl_coding_on_value(const char *text, const char *name, char *out, int cap);
+/* `getstate` output: 1 the unit stores coding changes ("#STATE: FullyOperable"), 0 it only keeps them pending (any
+ * other state), -1 no state in the text (an older shell). */
+int nl_coding_ready(const char *text);
+/* The last "#PENDING CHANGE_ID=" / "#LAST STORED CHANGE_ID=" number (the shell prints hex, "0x1a"); -1 none/INVALID. */
+int nl_coding_pending_id(const char *text);
+int nl_coding_stored_id(const char *text);
+/* Did the unit store our change? `text` is the answer to setc + store (or a later getlast, then with the pending number
+ * of the store answer in `pending`), `before` the stored number before the write. */
+enum { NL_STORE_UNKNOWN, NL_STORE_DONE, NL_STORE_LATE, NL_STORE_REFUSED };
+int nl_coding_stored(const char *text, int pending, int before);
 
 /* First interface in `ifconfig -a` output whose name starts with `prefix` (e.g. "pan", "ecm"); `skip` (may be 0 or
  * "") is a name to pass over. -> 1 found; `ip` gets its "inet" address or "". */
@@ -127,10 +151,18 @@ int nl_usb_find_lte(const char *text, const int *busy, int nbusy, int *bus, int 
 int nl_xml_value(const char *xml, const char *tag, char *out, int cap);
 void nl_lte_line(const char *state, const char *network, char *out, int cap);
 int nl_usb_lte_plugged(const char *text);   /* 1 an LTE stick, 2 a modem not in HiLink mode, 0 neither */
+/* The devices of `usb -v` output for the log: "0:3 3566:2001 class 00, 1:2 ..." (bus:device vendor:product), hubs left
+ * out, "nothing" when there is none. No names or serial numbers: the log is sent to the site. */
+void nl_usb_list(const char *text, char *out, int cap);
 int nl_usb_find_net(const char *text, const int *busy, int nbusy, int *bus, int *dev);
 /* A USB-serial bridge of an ESP32 dev board in `usb -v` output: Silicon Labs CP210x (0x10c4), WCH CH34x (0x1a86),
  * FTDI (0x0403). -> 1 found, *vendor and *product for devc-serusb ("-d vid=0x10c4,did=0xea60"). */
 int nl_usb_find_serial(const char *text, int *vendor, int *product);
+/* A Wi-Fi stick our driver serves (RTL8812BU / RTL8822BU, the list of rtw88's rtw8822bu.c) in `usb -v` output.
+ * -> 1 found, *vendor and *product. */
+int nl_usb_find_stick(const char *text, int *vendor, int *product);
+/* The address of <state>/wifistick-lease, "ip gateway mask": three IPv4 addresses. -> 1 whole, 0 not usable. */
+int nl_stick_lease(const char *text, char ip[16], char gateway[16], char mask[16]);
 /* USB devices that devnp-ecm.so already serves, from `pidin arg` ("busnum=B,devnum=D"). -> count. */
 int nl_pidin_usb_busy(const char *text, int *busy, int max);
 /* pids of the `pidin arg` lines that contain `word1` and `word2` (may be 0). -> count. */
@@ -149,8 +181,9 @@ int nl_form_encode(const char *in, char *out, int cap);
  * A letter event carries one letter, "del" for the delete key; the result carries the whole text. */
 int nl_speller_text(const unsigned char *p, unsigned n, char *out, int cap);
 
-/* The networks of an ESP32 `scan` reply ("ok scan 3: My iPhone (-48) | Home (-80) | My iPhone (-90)", strongest
- * first) for the "Choose the hotspot" list (T39): names without the signal, no repeats, at most `max`. -> count. */
+/* The networks of an ESP32 `scan` reply, or of nl_wpa_networks() ("ok scan 3: My iPhone (-48) | Home (-80) |
+ * My iPhone (-90)", strongest first) for the "Choose the hotspot" list (T39): names without the signal, no
+ * repeats, at most `max`. -> count. */
 #define NL_SCAN_MAX 6
 #define NL_SSID_BYTES 33
 int nl_scan_names(const char *reply, char names[][NL_SSID_BYTES], int max);
@@ -171,6 +204,9 @@ typedef struct {
 /* Feed one received byte. -> length of a complete frame now in s->buf (kind first), 0 not yet; an overlong frame
  * is dropped whole. The next call starts a new frame. */
 int nl_slip_feed(NlSlip *s, unsigned char b);
+/* An IPv4 packet that crossed the serial line: 1 whole, 0 bytes are missing (header checksum or length wrong). The
+ * line has no flow control, so the USB bridge drops bytes when the unit does not take them in time. */
+int nl_packet_whole(const unsigned char *p, int n);
 
 /* An 'R' reply of the ESP32 ends in " *XX", the XOR of the text before it. Cuts it off in place.
  * -> 1 intact, 0 damaged or without the checksum. */
@@ -178,7 +214,7 @@ int nl_esp_reply_check(char *text);
 /* Which <state> file keeps a reply: "esp-status" (status), "esp-scan" (scan), "esp-reply" (the rest). */
 const char *nl_esp_reply_file(const char *text);
 
-/* The wpa_supplicant config for a WPA2 hotspot. -> length, -1 when it does not fit or a value has a '"' / newline. */
-int nl_wpa_conf(const char *ssid, const char *psk, char *out, int cap);
+/* A hotspot name (1-32 bytes) and WPA2 password (8-63) that can be used. */
+int nl_hotspot_ok(const char *ssid, const char *psk);
 
 #endif

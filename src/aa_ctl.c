@@ -254,6 +254,17 @@ int aa_ctl_headless(const AaCtl *a) {
     return mine && line_field(mine, 7, h, sizeof h) == 0 && !strcmp(h, "headless");
 }
 
+void aa_ctl_ready(AaCtl *a) {
+    if (!aa_ctl_headless(a)) a->installed_sel = 0;
+}
+
+/* the open card is of the app whose install is running */
+static int own_job(const AaCtl *a) {
+    char id[33];
+    return a->card == AA_CARD_APP && busy(a) && aa_ctl_field(a, a->sel - 1, 1, id, sizeof id) == 0
+           && !strcmp(id, a->job);
+}
+
 int aa_ctl_buttons(const AaCtl *a, int *out) {
     int n = 0;
     char id[33];
@@ -291,6 +302,7 @@ static void press_install(AaCtl *a, long now) {
     if (aa_ctl_field(a, a->sel - 1, 1, id, sizeof id) != 0 || !id[0]) return;
     snprintf(a->want, sizeof a->want, "install %s", id);
     snprintf(a->consent, sizeof a->consent, "%s", id);
+    snprintf(a->job, sizeof a->job, "%s", id);
     a->consent_until = now + AA_CONSENT_S;
     a->consent_left = aa_ctl_community(id) ? AA_CONSENT_MAX : 1;
     snprintf(a->status, sizeof a->status, "Asking your account for it...");
@@ -563,6 +575,8 @@ void aa_ctl_command(AaCtl *a, const char *cmd, long now) {
         else if (!a->card) press_tiles(a);
         else press_card(a, now);
     }
+    /* the card opened again while its install runs: the button's slot stays when it ends, as after the press */
+    if (own_job(a)) *(installed(a) ? &a->updated_sel : &a->installed_sel) = a->sel;
 }
 
 void aa_ctl_renew(AaCtl *a, long now) {
@@ -610,10 +624,15 @@ static int model_head(const AaCtl *a, char *out, size_t n) {
 
 static int model_card(const AaCtl *a, char *out, size_t n) {
     static const char *labels[] = {"Install", "Open", "Update", "Remove", "Back", "Updated", "Installed"};
+    char work[24];
     int b[4], nb = aa_ctl_buttons(a, b), k = snprintf(out, n, "buttons");
     for (int i = 0; i < nb && k < (int)n; i++) {
         const char *l = labels[b[i]];
         if (b[i] == AA_BTN_REMOVE && a->confirm) l = "Remove: sure?";
+        if (own_job(a) && (b[i] == AA_BTN_INSTALL || b[i] == AA_BTN_UPDATE)) {   /* pressed: it shows the work */
+            snprintf(work, sizeof work, "%s %d%%", b[i] == AA_BTN_UPDATE ? "Updating" : "Installing", a->progress);
+            l = work;
+        }
         k += snprintf(out + k, n - (size_t)k, "\t%s", l);
     }
     return k < (int)n ? k + snprintf(out + k, n - (size_t)k, "\n") : k;

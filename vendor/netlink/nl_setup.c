@@ -2,28 +2,29 @@
 #include "qnxmini.h"
 #include "nl_setup.h"
 
-static const char *const kKeys[NL_PATH_COUNT] = {"none", "bt-phone", "wifi", "esp-usb", "esp-bt", "lte-usb",
-                                                "usb-setup"};
+static const char *const kKeys[NL_PATH_COUNT] = {"none", "bt-phone", "wifi-client", "esp-usb", "esp-bt", "lte-usb",
+                                                "usb-setup", "wifi-stick"};
 static const char *const kTitles[NL_PATH_COUNT] = {"No setup", "iPhone via Bluetooth", "iPhone Wi-Fi hotspot",
                                                    "ESP32 via USB", "ESP32 via Bluetooth", "LTE USB modem",
-                                                   "iPhone via USB (test)"};
+                                                   "iPhone via USB (test)", "USB Wi-Fi stick"};
 
 const char *nl_path_key(int path) { return path > 0 && path < NL_PATH_COUNT ? kKeys[path] : kKeys[0]; }
 const char *nl_path_title(int path) { return path > 0 && path < NL_PATH_COUNT ? kTitles[path] : kTitles[0]; }
 
 int nl_path_parse(const char *key) {
     for (int i = 1; key && i < NL_PATH_COUNT; i++)
-        if ((i == NL_PATH_ESP_USB || i == NL_PATH_LTE_USB || i == NL_PATH_USB_SETUP) && !strcmp(key, kKeys[i]))
-            return i;
+        if (i != NL_PATH_BT_PHONE && i != NL_PATH_ESP_BT && !strcmp(key, kKeys[i])) return i;
     return NL_PATH_NONE;
 }
 
 int nl_path_uses_pan(int path) { return path == NL_PATH_BT_PHONE || path == NL_PATH_ESP_BT; }
-int nl_path_needs_hotspot(int path) { return path == NL_PATH_WIFI || path == NL_PATH_ESP_USB; }
+int nl_path_needs_hotspot(int path) {
+    return path == NL_PATH_WIFI || path == NL_PATH_ESP_USB || path == NL_PATH_STICK;
+}
 
 void nl_facts_init(NlFacts *f) {
     memset(f, 0, sizeof *f);
-    f->pan_coded = -1;
+    f->coded = -1;
 }
 
 /* ---- plans -------------------------------------------------------------------------------------------------- */
@@ -54,12 +55,16 @@ static void hints(NlPlan *p, const char *first, const char *second) {
 
 static const char *const kWait = "Automatic, please wait...";
 
-static void coding_step(Builder *b, const NlFacts *f, int confirmed) {
+static void coding_step(Builder *b, const NlFacts *f, int confirmed, const char *label, int done) {
     NlPlan *p = b->p;
-    if (!step(b, "Coding: Bluetooth PAN", f->pan_coded == 1 && !f->coding_written)) return;
-    if (f->coding_written) {
+    if (!step(b, label, done)) return;
+    if (f->coding_written && f->coding_unsure) {
+        hints(p, "The unit did not confirm it.", "Restart it, then look here again");
+    } else if (f->coding_written && f->coding_undone) {
+        hints(p, "Change undone. Restart the unit:", "hold the volume knob ~30 s");
+    } else if (f->coding_written) {
         hints(p, "Coded. Restart the head unit:", "hold the volume knob ~30 s");
-    } else if (f->pan_coded < 0) {
+    } else if (f->coded < 0) {
         p->action = NL_ACT_READ_CODING;
         if (f->coding_error) {
             hints(p, "Could not read the coding.", "Press Try again");
@@ -67,15 +72,19 @@ static void coding_step(Builder *b, const NlFacts *f, int confirmed) {
         } else {
             hints(p, "Reading the coding...", 0);
         }
+    } else if (f->coded == 1) {                      /* only the Wi-Fi path: its proof is the interface */
+        hints(p, "Coded, waiting for the Wi-Fi.", "Nothing in 2 min? Restart again");
     } else {
         p->needs_confirm = 1;
         if (confirmed) {
             p->action = NL_ACT_WRITE_CODING;
-            hints(p, "Writing the coding...", "A backup is saved first");
-        } else {
-            hints(p, "Needs one coding change (PAN).", "Backed up first, can be undone");
-            p->user = NL_USER_CODING;
+            if (f->coding_wait) hints(p, "The unit is still starting.", "Waiting, nothing is written yet");
+            else hints(p, "Writing the coding...", "A backup is saved first");
+            return;
         }
+        p->user = NL_USER_CODING;
+        if (f->coding_lost) hints(p, "The unit dropped the change.", "Try once more, else use E-Sys");
+        else hints(p, "Needs one coding change.", 0);    /* row 2: why the last try failed, if it did */
     }
 }
 
@@ -109,7 +118,7 @@ static void hotspot_step(Builder *b, const NlFacts *f) {
 }
 
 static void plan_pan(Builder *b, const NlFacts *f, int confirmed, int esp) {
-    coding_step(b, f, confirmed);
+    coding_step(b, f, confirmed, "Coding: Bluetooth PAN", f->coded == 1 && !f->coding_written);
     if (step(b, esp ? "Connect the ESP32" : "Connect the iPhone", f->iface[0] != 0)) {
         if (esp) hints(b->p, "Power on the ESP32 NBTE-Link,", "pair it in Mobile devices");
         else hints(b->p, "iPhone: Personal Hotspot on,", "then pair in Mobile devices");
@@ -119,15 +128,20 @@ static void plan_pan(Builder *b, const NlFacts *f, int confirmed, int esp) {
     internet_step(b, f, "No internet over Bluetooth:", esp ? "is the ESP32 online?" : "is mobile data on?");
 }
 
-static void plan_wifi(Builder *b, const NlFacts *f) {
+static void plan_wifi(Builder *b, const NlFacts *f, int confirmed) {
+    coding_step(b, f, confirmed, "Coding: Wi-Fi client", f->iface[0] != 0);
     hotspot_step(b, f);
     if (step(b, "Join the hotspot", f->joined)) {
         b->p->action = NL_ACT_JOIN;
         hints(b->p, "Joining the iPhone hotspot...", "Wrong password? Enter it again");
         b->p->user = NL_USER_HOTSPOT;
     }
+    firewall_step(b, f);                 /* before the address: the stock rules block DHCP too */
     address_step(b, f);
-    firewall_step(b, f);
+    if (f->join_unsure && f->firewall_open && !f->iface_ip[0]) {
+        hints(b->p, "The hotspot does not let us in:", "wrong password, or it is off");
+        b->p->user = NL_USER_HOTSPOT;
+    }
     internet_step(b, f, "No internet over Wi-Fi:", "is mobile data on?");
 }
 
@@ -144,6 +158,34 @@ static void plan_esp_usb(Builder *b, const NlFacts *f) {
         hints(b->p, kWait, 0);
     }
     internet_step(b, f, "ESP32 has no internet: is the", "iPhone hotspot on?");
+}
+
+/* The hint rows of "Join the hotspot": what stands in the way, by the word of the driver program. */
+static void stick_join_hints(NlPlan *p, int word) {
+    p->user = NL_USER_HOTSPOT;
+    switch (word) {
+    case NL_STICK_NOT_FOUND: hints(p, "The hotspot is not seen:", "is it on?"); break;
+    case NL_STICK_PASSWORD: hints(p, "Wrong password:", "choose the hotspot again"); break;
+    case NL_STICK_SECURITY: hints(p, "Turn on Maximize Compatibility", "in the iPhone hotspot settings"); break;
+    case NL_STICK_REFUSED:
+    case NL_STICK_SILENT: hints(p, "The hotspot does not answer:", "turn it off and on again"); break;
+    default: hints(p, "Joining the hotspot...", 0); break;
+    }
+}
+
+/* No firewall step: like the ESP32 this is our own network stack, which has no rules. */
+static void plan_stick(Builder *b, const NlFacts *f) {
+    if (step(b, "Plug in the Wi-Fi stick", f->usb_found))
+        hints(b->p, "Plug the stick straight into", "the car's USB port, no hub");
+    if (step(b, "Start the stick", f->usb_stack)) {
+        b->p->action = NL_ACT_USB_STACK;
+        if (f->stick == NL_STICK_FAILED) hints(b->p, "The stick does not start:", "take it out and put it in again");
+        else hints(b->p, kWait, 0);
+    }
+    hotspot_step(b, f);
+    if (step(b, "Join the hotspot", f->joined)) stick_join_hints(b->p, f->stick);
+    address_step(b, f);
+    internet_step(b, f, "No internet over Wi-Fi:", "is mobile data on?");
 }
 
 static void plan_lte(Builder *b, const NlFacts *f) {
@@ -200,8 +242,9 @@ void nl_setup_plan(int path, const NlFacts *f, int confirmed, NlPlan *p) {
     case NL_PATH_LTE_USB: plan_lte(&b, f); break;
     case NL_PATH_BT_PHONE: plan_pan(&b, f, confirmed, 0); break;
     case NL_PATH_ESP_BT: plan_pan(&b, f, confirmed, 1); break;
-    case NL_PATH_WIFI: plan_wifi(&b, f); break;
+    case NL_PATH_WIFI: plan_wifi(&b, f, confirmed); break;
     case NL_PATH_ESP_USB: plan_esp_usb(&b, f); break;
+    case NL_PATH_STICK: plan_stick(&b, f); break;
     default: hints(p, "Choose how the internet comes in", 0); break;     /* row 2: the status */
     }
     if (!b.found) {
@@ -388,6 +431,38 @@ int nl_coding_on_value(const char *text, const char *name, char *out, int cap) {
     return 1;
 }
 
+int nl_coding_ready(const char *text) {
+    static const char key[] = "#STATE:";
+    const char *at = strstr(text, key);
+    if (!at) return -1;
+    at += sizeof key - 1;
+    while (*at == ' ' || *at == '\t') at++;
+    return !strncmp(at, "FullyOperable", 13);
+}
+
+static int change_id(const char *text, const char *key) {
+    int id = -1;
+    size_t n = strlen(key);
+    for (const char *at = text; (at = strstr(at, key));) {
+        at += n;
+        id = *at >= '0' && *at <= '9' ? (int)strtol(at, 0, 0) : -1;      /* "0x1a#LAST ..." or "INVALID" */
+    }
+    return id;
+}
+
+int nl_coding_pending_id(const char *text) { return change_id(text, "#PENDING CHANGE_ID="); }
+int nl_coding_stored_id(const char *text) { return change_id(text, "#LAST STORED CHANGE_ID="); }
+
+int nl_coding_stored(const char *text, int pending, int before) {
+    if (strstr(text, "Store will be executed only")) return NL_STORE_REFUSED;
+    int last = nl_coding_stored_id(text), now = nl_coding_pending_id(text);
+    if (now >= 0) pending = now;
+    if (pending < 0 && last < 0) return NL_STORE_UNKNOWN;
+    /* both numbers arrive late: the ones of the previous change prove nothing about ours */
+    if (last < 0 || last == before) return NL_STORE_LATE;
+    return last == pending || pending == before ? NL_STORE_DONE : NL_STORE_LATE;
+}
+
 int nl_ifconfig_find(const char *text, const char *prefix, const char *skip, char *name, int ncap, char *ip, int icap) {
     size_t plen = strlen(prefix);
     int found = 0;
@@ -414,12 +489,19 @@ int nl_ifconfig_find(const char *text, const char *prefix, const char *skip, cha
                 int i = 0;
                 while (i + 1 < icap && ((in[i] >= '0' && in[i] <= '9') || in[i] == '.')) { ip[i] = in[i]; i++; }
                 ip[i] = 0;
+                if (!strcmp(ip, "0.0.0.0")) ip[0] = 0;       /* dhcp.client still waits for an address */
             }
         }
         line = end ? end + 1 : 0;
     }
     return found;
 }
+
+/* Runs the body once per line of `text`, with the line (cut to the buffer) in `buf`. */
+#define FOR_EACH_LINE(text, buf)                                                                                  \
+    for (const char *line_ = (text), *end_; line_ && *line_; line_ = end_ ? end_ + 1 : 0)                        \
+        if ((end_ = strchr(line_, '\n')), snprintf(buf, sizeof buf, "%.*s",                                      \
+                                                   (int)(end_ ? end_ - line_ : (long)strlen(line_)), line_) >= 0)
 
 /* "Key   : 0x02 (...)" -> the number after the colon when the line starts with `key`, else -1 */
 static long field(const char *line, const char *key) {
@@ -513,6 +595,41 @@ static int find_usb(const char *text, const int *busy, int nbusy, int *bus, int 
     return 0;
 }
 
+/* one finished device of nl_usb_list */
+static int list_device(char *out, int cap, int used, int bus, int dev, const long id[3]) {
+    if (dev < 0 || id[2] == 9 || used >= cap - 1) return used;
+    char cls[16] = "";                              /* a device that answers no descriptor has no class line */
+    if (id[2] >= 0) snprintf(cls, sizeof cls, " class %02x", (unsigned)(id[2] & 0xff));
+    int n = snprintf(out + used, (size_t)(cap - used), "%s%d:%d %04x:%04x%s", used ? ", " : "", bus, dev,
+                     (unsigned)(id[0] & 0xffff), (unsigned)(id[1] & 0xffff), cls);
+    return used + n < cap ? used + n : cap - 1;
+}
+
+void nl_usb_list(const char *text, char *out, int cap) {
+    static const char *const names[3] = {"Vendor", "Product", "Class"};
+    char buf[160];
+    int bus = 0, dev = -1, used = 0;
+    long id[3] = {0, 0, -1};
+    out[0] = 0;
+    FOR_EACH_LINE(text, buf) {
+        const char *s = buf + strspn(buf, " \t");
+        long address = field(s, "Device Address");
+        int new_bus = !strncmp(s, "USB ", 4);
+        if (address >= 0 || new_bus) {
+            used = list_device(out, cap, used, bus, dev, id);
+            dev = (int)address;
+            id[0] = id[1] = 0;
+            id[2] = -1;
+            if (new_bus) bus = (int)strtol(s + 4, 0, 10);
+            continue;
+        }
+        for (int i = 0; i < 3; i++)                 /* the first class is the device's, the later ones interfaces' */
+            if (field(s, names[i]) >= 0 && (i < 2 || id[2] < 0)) id[i] = field(s, names[i]);
+    }
+    used = list_device(out, cap, used, bus, dev, id);
+    if (!used) snprintf(out, (size_t)cap, "nothing");
+}
+
 int nl_usb_find_net(const char *text, const int *busy, int nbusy, int *bus, int *dev) {
     return find_usb(text, busy, nbusy, bus, dev, 0);
 }
@@ -559,6 +676,64 @@ int nl_usb_find_serial(const char *text, int *vendor, int *product) {
     return 0;
 }
 
+static int known_stick(long vendor, long product) {
+    static const unsigned short known[][2] = {
+        {0x0bda, 0xb812}, {0x0bda, 0xb82c}, {0x0bda, 0x2102}, {0x7392, 0xb822}, {0x7392, 0xc822},
+        {0x7392, 0xd822}, {0x7392, 0xe822}, {0x7392, 0xf822}, {0x0bda, 0xb81a}, {0x0b05, 0x1841},
+        {0x0b05, 0x184c}, {0x0b05, 0x19aa}, {0x0b05, 0x1870}, {0x0b05, 0x1874}, {0x2001, 0x331e},
+        {0x2001, 0x331c}, {0x2001, 0x331f}, {0x13b1, 0x0043}, {0x13b1, 0x0045}, {0x2357, 0x012d},
+        {0x2357, 0x0138}, {0x2357, 0x0115}, {0x2357, 0x012e}, {0x2357, 0x0116}, {0x2357, 0x0117},
+        {0x0846, 0x9055}, {0x0e66, 0x0025}, {0x04ca, 0x8602}, {0x20f4, 0x808a}, {0x20f4, 0x805a},
+        {0x056e, 0x4011}, {0x2c4e, 0x0107}, {0x2c4e, 0x010a}, {0x2001, 0x3322}, {0x0411, 0x03d1},
+        {0x0411, 0x03d0},
+    };
+    for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (vendor == known[i][0] && product == known[i][1]) return 1;
+    return 0;
+}
+
+int nl_usb_find_stick(const char *text, int *vendor, int *product) {
+    char buf[160];
+    long v = -1, pr = -1;
+    FOR_EACH_LINE(text, buf) {
+        const char *s = buf + strspn(buf, " \t");
+        if (field(s, "Device Address") >= 0 || !strncmp(s, "USB ", 4)) v = pr = -1;
+        else if (field(s, "Vendor") >= 0) v = field(s, "Vendor");
+        else if (field(s, "Product") >= 0) pr = field(s, "Product");
+        if (!known_stick(v, pr)) continue;
+        *vendor = (int)v;
+        *product = (int)pr;
+        return 1;
+    }
+    return 0;
+}
+
+int nl_stick_word(const char *status) {
+    static const char *const words[] = {"", "off", "starting", "no-stick", "failed", "choose", "not-found", "joining",
+                                        "password", "security", "refused", "silent", "address", "online"};
+    size_t n = status ? strcspn(status, " \r\n") : 0;
+    for (int i = 1; n && i < (int)(sizeof words / sizeof words[0]); i++)
+        if (strlen(words[i]) == n && !strncmp(status, words[i], n)) return i;
+    return NL_STICK_NONE;
+}
+
+/* One dotted IPv4 address at *text; steps over it and the blanks after it. */
+static int take_address(const char **text, char out[16]) {
+    size_t n = strspn(*text, "0123456789.");
+    int parts = 1;
+    if (n < 7 || n > 15) return 0;
+    memcpy(out, *text, n);
+    out[n] = 0;
+    for (const char *s = out; *s; s++) parts += *s == '.';
+    *text += n;
+    *text += strspn(*text, " \r\n");
+    return parts == 4;
+}
+
+int nl_stick_lease(const char *text, char ip[16], char gateway[16], char mask[16]) {
+    return text && take_address(&text, ip) && take_address(&text, gateway) && take_address(&text, mask) && !*text;
+}
+
 int nl_slip_encode(int kind, const unsigned char *in, int n, unsigned char *out, int cap) {
     int k = 0;
     if (cap < 3) return -1;
@@ -592,6 +767,15 @@ int nl_slip_feed(NlSlip *s, unsigned char b) {
     return 0;
 }
 
+int nl_packet_whole(const unsigned char *p, int n) {
+    int head = n >= 20 ? (p[0] & 15) * 4 : 0;
+    if (head < 20 || head > n || p[0] >> 4 != 4 || (p[2] << 8 | p[3]) != n) return 0;
+    unsigned sum = 0;
+    for (int i = 0; i < head; i += 2) sum += (unsigned)(p[i] << 8 | p[i + 1]);
+    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+    return sum == 0xFFFF;
+}
+
 int nl_esp_reply_check(char *text) {
     size_t n = strlen(text);
     unsigned x = 0;
@@ -619,10 +803,6 @@ static long after(const char *s, const char *key) {
 }
 
 /* Each pidin line holds one process: "<pid> <path> <args>". */
-#define FOR_EACH_LINE(text, buf)                                                                                  \
-    for (const char *line_ = (text), *end_; line_ && *line_; line_ = end_ ? end_ + 1 : 0)                        \
-        if ((end_ = strchr(line_, '\n')), snprintf(buf, sizeof buf, "%.*s",                                      \
-                                                   (int)(end_ ? end_ - line_ : (long)strlen(line_)), line_) >= 0)
 
 int nl_pidin_usb_busy(const char *text, int *busy, int max) {
     char buf[512];
@@ -705,13 +885,9 @@ int nl_coding_on_from_off(const char *raw, char *out, int cap) {
     return 0;
 }
 
-int nl_wpa_conf(const char *ssid, const char *psk, char *out, int cap) {
+int nl_hotspot_ok(const char *ssid, const char *psk) {
     size_t sl = strlen(ssid), pl = strlen(psk);
-    if (!sl || sl > 32 || pl < 8 || pl > 63) return -1;
-    if (strpbrk(ssid, "\"\n\r") || strpbrk(psk, "\"\n\r")) return -1;
-    int n = snprintf(out, (size_t)cap,
-                     "network={\n\tssid=\"%s\"\n\tpsk=\"%s\"\n\tkey_mgmt=WPA-PSK\n\tscan_ssid=1\n}\n", ssid, psk);
-    return n < cap ? n : -1;
+    return sl && sl < NL_SSID_BYTES && pl >= 8 && pl <= 63 && !strpbrk(ssid, "\n\r") && !strpbrk(psk, "\n\r");
 }
 
 int nl_speller_text(const unsigned char *p, unsigned n, char *out, int cap) {

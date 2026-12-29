@@ -1,0 +1,341 @@
+{
+ "lab": {
+  "setup": [
+   "python3",
+   "tools/walk_lab.py",
+   "setup"
+  ],
+  "remove": [
+   "python3",
+   "tools/walk_lab.py",
+   "remove"
+  ]
+ },
+ "stand_ins": [
+  "The paired device is installer/deck_client.py on this computer; its requests are the real ones."
+ ],
+ "only_car": [
+  "How long an install takes over the car's internet."
+ ],
+ "skip": {
+  "688": "The same Add apps with addapps_view=overlay; hidden with the default view",
+  "717": "The same Add apps with addapps_view=list; hidden with the default view"
+ },
+ "walk": [
+  {
+   "open": true
+  },
+  {
+   "host": [
+    "python3",
+    "tools/walk_lab.py",
+    "queue"
+   ],
+   "why": "a paired device asks for eight installs"
+  },
+  {
+   "wait": "the request is on the screen",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^q=8"
+   }
+  },
+  {
+   "press": 687,
+   "row": 0,
+   "expect": {
+    "screen": true
+   }
+  },
+  {
+   "press": 700,
+   "row": 0,
+   "text": "[x] Install Lab 1",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 1$"
+   }
+  },
+  {
+   "press": 701,
+   "row": 1,
+   "text": "[x] Install Lab 2",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 2$"
+   }
+  },
+  {
+   "press": 702,
+   "row": 2,
+   "text": "[x] Install Lab 3",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 3$"
+   }
+  },
+  {
+   "press": 703,
+   "row": 3,
+   "text": "[x] Install Lab 4",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 4$"
+   }
+  },
+  {
+   "press": 709,
+   "row": 9,
+   "expect": {
+    "new": "/dev/shmem/nbtdeck/deck.log",
+    "match": "^Denied"
+   }
+  },
+  {
+   "open": true
+  },
+  {
+   "host": [
+    "python3",
+    "tools/walk_lab.py",
+    "queue"
+   ],
+   "why": "a paired device asks for eight installs"
+  },
+  {
+   "wait": "the request is on the screen",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^q=8"
+   }
+  },
+  {
+   "press": 687,
+   "row": 0,
+   "expect": {
+    "screen": true
+   }
+  },
+  {
+   "press": 704,
+   "row": 4,
+   "text": "[x] Install Lab 5",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 5$"
+   }
+  },
+  {
+   "press": 705,
+   "row": 5,
+   "text": "[x] Install Lab 6",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 6$"
+   }
+  },
+  {
+   "press": 706,
+   "row": 6,
+   "text": "[x] Install Lab 7",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 7$"
+   }
+  },
+  {
+   "press": 707,
+   "row": 7,
+   "text": "[x] Install Lab 8",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^0\\|Install Lab 8$"
+   }
+  },
+  {
+   "press": 708,
+   "row": 8,
+   "expect": {
+    "new": "/dev/shmem/nbtdeck/deck.log",
+    "match": "^Queue approved: 4 of 8"
+   }
+  },
+  {
+   "keys": "key:m",
+   "why": "the main menu"
+  },
+  {
+   "host": [
+    "python3",
+    "tools/walk_lab.py",
+    "install"
+   ],
+   "why": "a paired device sends HeroSwap"
+  },
+  {
+   "wait": "the popup about the request",
+   "expect": {
+    "new": "/dev/shmem/deck-app.log",
+    "match": "^popup for request",
+    "within": 60
+   }
+  },
+  {
+   "press": 763,
+   "row": 0,
+   "expect": {
+    "new": "/dev/shmem/deck-app.log",
+    "match": "^main focus 1"
+   }
+  },
+  {
+   "press": 682,
+   "row": 1,
+   "expect": {
+    "new": "/dev/shmem/nbtdeck/deck.log",
+    "match": "(Denied|Deny)"
+   }
+  },
+  {
+   "host": [
+    "python3",
+    "tools/walk_lab.py",
+    "install"
+   ],
+   "why": "the device sends it again"
+  },
+  {
+   "wait": "the request is on the screen",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^Update HeroSwap",
+    "within": 60
+   }
+  },
+  {
+   "press": 681,
+   "row": 0,
+   "expect": {
+    "new": "/dev/shmem/nbtdeck/deck.log",
+    "match": "^(Installed|Updated) HeroSwap",
+    "within": 60
+   }
+  },
+  {
+   "open": true
+  },
+  {
+   "host": [
+    "python3",
+    "tools/walk_lab.py",
+    "transfer"
+   ],
+   "why": "a device starts sending and goes silent"
+  },
+  {
+   "wait": "the transfer is on the screen",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^transfer=[1-9]",
+    "within": 60
+   }
+  },
+  {
+   "press": 679,
+   "row": 0,
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "Transfer cancelled",
+    "within": 60
+   }
+  },
+  {
+   "open": true
+  },
+  {
+   "press": 683,
+   "row": 1,
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/screen.txt",
+    "match": "^Pairing open"
+   }
+  },
+  {
+   "press": 745,
+   "row": 2,
+   "expect": {
+    "screen": true
+   }
+  },
+  {
+   "back": 1
+  },
+  {
+   "press": 715,
+   "row": 0,
+   "expect": {
+    "new": "/dev/shmem/deck-app.log",
+    "match": "^aa cmd aa open native -> 1"
+   }
+  },
+  {
+   "wait": "the catalog of nbte.online is there",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/aa_rows",
+    "match": "Apps  -  Update to",
+    "within": 60
+   }
+  },
+  {
+   "keys": "wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:down wheel:down wheel:down key:ret",
+   "why": "the card of Apps",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/aa_rows",
+    "match": "^b.*\tUpdate$"
+   }
+  },
+  {
+   "keys": "wheel:up wheel:up wheel:up wheel:up wheel:down key:ret",
+   "why": "Update on the card",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/aa_rows",
+    "match": "^b.*\\tUpdat(ing \\d+%|ed)$",
+    "within": 60
+   }
+  },
+  {
+   "wait": "Updated",
+   "expect": {
+    "file": "/dev/shmem/nbtdeck/aa_rows",
+    "match": "^b.*\\tUpdated$",
+    "within": 120
+   }
+  },
+  {
+   "keys": "key:m",
+   "why": "the main menu"
+  },
+  {
+   "host": [
+    "python3",
+    "tools/walk_lab.py",
+    "note"
+   ],
+   "why": "Weather shows a notification"
+  },
+  {
+   "wait": "the popup with its text",
+   "expect": {
+    "new": "/dev/shmem/deck-app.log",
+    "match": "^notify Weather"
+   }
+  },
+  {
+   "press": 757,
+   "row": 0,
+   "expect": {
+    "screen": true
+   }
+  }
+ ]
+}

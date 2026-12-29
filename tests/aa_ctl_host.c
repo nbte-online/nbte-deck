@@ -71,7 +71,19 @@ static void test_ring_and_install(AaCtl *a) {
     CHECK(aa_ctl_consents(a, "HeroSwap", 101));
     CHECK(!aa_ctl_consents(a, "HeroSwap", 102));          /* one install per press */
     /* busy: the same buttons, so the native list's focus row keeps its action; only Back works until the job ends */
+    CHECK(has(a, "buttons\tOpen\tUpdating 0%\tRemove\tBack\n"));
+    a->progress = 15;
+    CHECK(has(a, "buttons\tOpen\tUpdating 15%\tRemove\tBack\n"));
+    aa_ctl_command(a, "ring 9", 0);
+    aa_ctl_command(a, "press", 0);                       /* Back while it runs, then the card again */
+    aa_ctl_command(a, "press", 0);
+    CHECK(has(a, "buttons\tOpen\tUpdating 15%\tRemove\tBack\n"));
+    snprintf(a->error, sizeof a->error, "no network");   /* failed: Update can be pressed again */
     CHECK(has(a, "buttons\tOpen\tUpdate\tRemove\tBack\n"));
+    a->error[0] = 0;
+    a->progress = 0;
+    aa_ctl_command(a, "ring -9", 0);
+    aa_ctl_command(a, "ring 1", 0);
     aa_ctl_command(a, "press", 0);                       /* Update again while it runs: nothing */
     CHECK(a->card && !aa_ctl_consents(a, "HeroSwap", 103) && a->progress == 0);
     a->progress = 100;                                   /* done: the installed version is the latest now */
@@ -102,13 +114,19 @@ static void test_installed_slot(AaCtl *a) {
     aa_ctl_command(a, "tap 1", 0);
     CHECK(has(a, "buttons\tInstall\tBack\n"));
     aa_ctl_command(a, "press", 0);
-    CHECK(!strcmp(a->want, "install Diag") && has(a, "buttons\tInstall\tBack\n"));
+    CHECK(!strcmp(a->want, "install Diag") && has(a, "buttons\tInstalling 0%\tBack\n"));
     a->progress = 100;
     aa_ctl_local(a, "app\tDiag\tDiag\t-\t0.2.2\n");
     CHECK(has(a, "buttons\tInstalled\tRemove\tBack\n"));
     a->want[0] = 0;
     aa_ctl_command(a, "press", 0);
     CHECK(a->card && !a->action && !a->confirm && !a->want[0]);
+    aa_ctl_local(a, "app\tDiag\tDiag\t-\t0.2.2\t-\t-\theadless\n");
+    aa_ctl_ready(a);                                     /* a theme: there is nothing to open */
+    CHECK(has(a, "buttons\tInstalled\tRemove\tBack\n"));
+    aa_ctl_local(a, "app\tDiag\tDiag\t-\t0.2.2\n");
+    aa_ctl_ready(a);
+    CHECK(has(a, "buttons\tOpen\tRemove\tBack\n"));
     aa_ctl_command(a, "back", 0);
     aa_ctl_command(a, "tap 1", 0);
     CHECK(has(a, "buttons\tOpen\tRemove\tBack\n"));
@@ -526,13 +544,31 @@ static void test_native_rows(void) {
     CHECK(rows[4].image == aa_icon_image("_restart") && rows[4].image != aa_icon_image("_store"));   /* an action */
     CHECK(rows[1].image == aa_icon_image("_store") && aa_icon_image("Weather") != aa_icon_image("_store"));
     CHECK(aa_icon_image("Deck") == 1);                   /* ImageID = index in AA_ICONS + 1, as aa_images writes */
+}
+
+/* a card while its app is installed, and when that has ended */
+static void test_progress_rows(void) {
+    static AaModel m;
+    static AaRow rows[AA_MAX_ROWS];
+    static char text[1024];
     snprintf(text, sizeof text, "view\tcard\nsel\t1\nstatus\tDownloading\nprogress\t40\n%s", CATALOG);
     aa_parse(&m, text);
-    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    int n = aa_native_rows(&m, rows, AA_MAX_ROWS);
     /* while it runs the progress stands where the action was and Back stays second: the HMI keeps the focus row */
     CHECK(n >= 4 && rows[0].kind == AA_ROW_INFO && !strcmp(rows[0].text, "Downloading 40%"));
     CHECK(rows[1].kind == AA_ROW_BUTTON && rows[1].arg == 0 && !strcmp(rows[1].text, "Back"));
     CHECK(!strcmp(rows[2].text, "Hero") && !strcmp(rows[3].text, "Update to 1.1.0"));
+    /* deck-qnx's own model names the buttons: the pressed one carries the percentage, the status does not repeat it */
+    snprintf(text, sizeof text, "view\tcard\nsel\t1\nstatus\tDownloading\nprogress\t15\n"
+             "buttons\tOpen\tUpdating 15%%\tRemove\tBack\n%s", CATALOG);
+    aa_parse(&m, text);
+    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(rows[1].kind == AA_ROW_BUTTON && rows[1].arg == 1 && !strcmp(rows[1].text, "Updating 15%"));
+    CHECK(rows[1].image == aa_icon_image("_update") && !strcmp(rows[6].text, "Downloading"));
+    aa_lang_set("ru");
+    aa_native_rows(&m, rows, AA_MAX_ROWS);
+    CHECK(!strcmp(rows[1].text, "Обновление 15%"));
+    aa_lang_set("en");
     snprintf(text, sizeof text, "view\tcard\nsel\t1\nprogress\t-1\n%s", CATALOG);
     aa_parse(&m, text);
     n = aa_native_rows(&m, rows, AA_MAX_ROWS);
@@ -544,9 +580,15 @@ static void test_native_rows(void) {
     n = aa_native_rows(&m, rows, AA_MAX_ROWS);
     CHECK(!strcmp(rows[4].text, "Installed Hero. Restart iDrive"));
     CHECK(!strcmp(rows[5].text, "(the last item) when you are"));
+}
+
+/* the rows before the car is linked, in Russian too */
+static void test_unlinked_rows(void) {
+    static AaModel m;
+    static AaRow rows[AA_MAX_ROWS];
     aa_lang_set("ru");                                   /* wrapped by characters: Cyrillic is 2 bytes each */
     aa_parse(&m, "view\tlist\n");                     /* not linked: "Connect this car ..." */
-    n = aa_native_rows(&m, rows, AA_MAX_ROWS);
+    int n = aa_native_rows(&m, rows, AA_MAX_ROWS);
     CHECK(n >= 3 && rows[n - 1].kind == AA_ROW_INFO);
     for (int r = 1; r < n; r++) {
         int chars = 0;
@@ -583,6 +625,8 @@ static void test_deck_rows(void) {
 int main(void) {
     static AaCtl a;
     test_native_rows();
+    test_progress_rows();
+    test_unlinked_rows();
     test_apps_rows_name_only();
     test_action_icons();
     test_deck_rows();

@@ -175,6 +175,29 @@ const char *aa_button_label(const AaModel *m, int k) {
     return m->sel >= 1 && m->sel <= m->napps && aa_state(&m->apps[m->sel - 1]) == AA_UPDATE ? "Update" : "Install";
 }
 
+/* the length of the word in a running button's label ("Updating 15%": 8), 0 for the other labels */
+static int work_word(const char *label) {
+    const char *space = strchr(label, ' ');
+    return space && space[1] >= '0' && space[1] <= '9' && strchr(space, '%') ? (int)(space - label) : 0;
+}
+
+const char *aa_button_text(const AaModel *m, int k) {
+    static char text[48];
+    char word[24];
+    const char *label = aa_button_label(m, k);
+    const int len = work_word(label);
+    if (!len) return aa_tr(label);
+    snprintf(word, sizeof word, "%.*s", len, label);
+    snprintf(text, sizeof text, "%s%s", aa_tr(word), label + len);
+    return text;
+}
+
+/* one of the card's buttons shows the percentage itself */
+static int button_works(const AaModel *m) {
+    for (int k = 0; k < m->nbuttons; k++) if (work_word(m->buttons[k])) return 1;
+    return 0;
+}
+
 static int row_add(AaRow *rows, int n, int cap, int kind, int arg, const char *a, const char *b) {
     if (n >= cap) return n;
     AaRow *r = &rows[n];
@@ -273,12 +296,15 @@ static int own_image(const char *id) {
 /* The icon of an action row, by its English label (aa_button_label, aa_ctl's "buttons"), in the tiles' own style */
 static int action_image(const char *label) {
     static const char *const kinds[][2] = {
-        {"Install", "_install"}, {"Update", "_update"}, {"Updated", "_done"}, {"Installed", "_done"},
+        {"Install", "_install"}, {"Update", "_update"}, {"Installing", "_install"}, {"Updating", "_update"},
+        {"Updated", "_done"}, {"Installed", "_done"},
         {"Open", "_open"},
         {"Remove", "_forget"}, {"Remove: sure?", "_forget"}, {"Back", "_back"},
     };
+    const int len = work_word(label);
     for (int i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); i++)
-        if (!strcmp(label, kinds[i][0])) return own_image(kinds[i][1]);
+        if (len ? !strncmp(label, kinds[i][0], (size_t)len) && !kinds[i][0][len] : !strcmp(label, kinds[i][0]))
+            return own_image(kinds[i][1]);
     return 0;
 }
 
@@ -392,7 +418,7 @@ static int card_rows(const AaModel *m, AaRow *rows, int cap) {
     if (working) n = row_add(rows, n, cap, AA_ROW_INFO, 0, m->status, progress_text(m->progress));
     for (int k = 0; k < aa_button_count(m); k++) {  /* actions on top: the list's focus starts on its first row */
         int before = n;
-        n = row_add(rows, n, cap, AA_ROW_BUTTON, k, aa_tr(aa_button_label(m, k)), 0);
+        n = row_add(rows, n, cap, AA_ROW_BUTTON, k, aa_button_text(m, k), 0);
         if (n > before) rows[n - 1].image = action_image(aa_button_label(m, k));
     }
     n = row_add(rows, n, cap, AA_ROW_INFO, 0, a->name, 0);
@@ -400,7 +426,8 @@ static int card_rows(const AaModel *m, AaRow *rows, int cap) {
     n = row_add(rows, n, cap, AA_ROW_INFO, 0, state_word(a), aa_state(a) == AA_INSTALLED ? a->installed : a->latest);
     /* a percentage only while the work runs: the final "Installed X. Restart iDrive ..." (progress stays 100) wraps */
     if (m->status[0] && m->progress >= 0 && m->progress < 100) {
-        if (!working) n = row_add(rows, n, cap, AA_ROW_INFO, 0, m->status, progress_text(m->progress));
+        if (!working)
+            n = row_add(rows, n, cap, AA_ROW_INFO, 0, m->status, button_works(m) ? 0 : progress_text(m->progress));
     } else if (m->status[0]) {
         n = row_wrap(rows, n, cap, m->status, AA_WRAP);
     }

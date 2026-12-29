@@ -192,11 +192,13 @@ int nl_pid_alive(int pid) {
     return kill(pid, 0) == 0;
 }
 
-void nl_pid_stop(int pid) {
+void nl_pid_stop(int pid) { nl_pid_stop_in(pid, 2000); }
+
+void nl_pid_stop_in(int pid, int ms) {
     int status;
     if (!nl_pid_alive(pid)) return;
     kill(pid, 15);
-    for (int i = 0; i < 20; i++) {
+    for (; ms > 0; ms -= 100) {
         if (reap(pid, &status, 0) || kill(pid, 0) != 0) return;
         usleep(100000);
     }

@@ -60,6 +60,8 @@ static const AaWord RU[] = {
     {"Open", "Открыть"},
     {"Update", "Обновить"},
     {"Updated", "Обновлено"},
+    {"Updating", "Обновление"},
+    {"Installing", "Установка"},
     {"Installed", "Установлено"},
     {"Remove", "Удалить"},
     {"Remove: sure?", "Удалить: точно?"},
