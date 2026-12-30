@@ -724,6 +724,31 @@ class DeckTest(unittest.TestCase):
             st, body = link.call(dc.LOG_READ, struct.pack("<I", 0) + bad.encode())
             self.assertEqual(st, dc.BAD_NAME, (bad, body))
 
+    def test_engine_logs_sent_by_the_owner(self):
+        self.pair()
+        link = self.raw_session()
+        self.assertEqual(dc.engine_logs(link), [])                          # no Engine Monitor on the car
+        logs = os.path.join(os.path.dirname(self.data), "enginemon", "logs")
+        send = os.path.join(logs, "send")
+        os.makedirs(send)
+        name, text = "engine-20261230-101500.csv", "seconds,marker\n" + "1.0,\n" * 3000
+        for where, nm in ((send, name), (send, "clients.txt"), (send, "engine-x.csv"), (logs, "engine-20261230-090000.csv")):
+            with open(os.path.join(where, nm), "w") as f:
+                f.write(text)
+        self.assertEqual(dc.engine_logs(link), [{"name": name, "size": len(text)}])
+        self.assertEqual(dc.engine_log_read(link, name, window=4).decode(), text)
+        for bad in ("clients.txt", "../engine-20261230-090000.csv", "engine-20261230-1015000.csv", ""):
+            st, body = link.call(dc.ENGLOG_READ, struct.pack("<I", 0) + bad.encode())
+            self.assertEqual(st, dc.BAD_NAME, (bad, body))
+        with self.assertRaises(dc.DeckError):
+            dc.engine_log_done(link, name, 5)                               # not the whole file: it stays
+        self.assertTrue(os.path.exists(os.path.join(send, name)))
+        dc.engine_log_done(link, name, len(text))
+        dc.engine_log_done(link, name, len(text))                           # repeated after a lost answer
+        self.assertEqual(dc.engine_logs(link), [])
+        with open(os.path.join(logs, "sent", name)) as f:
+            self.assertEqual(f.read(), text)
+
     def restart_daemon(self, conf):
         """stop the daemon, write state/deck.conf, start it again (the pairing is kept in data/)"""
         self.proc.terminate()

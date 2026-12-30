@@ -60,7 +60,7 @@
 #include "nbte_tileinfo.h"               /* the live line of each Home tile */
 #include "aa_lang.h"                    /* its texts in the head unit's language */
 
-#define DECK_VERSION "1.6.51"
+#define DECK_VERSION "1.6.52"
 /* what a shell on the head unit has: the restart tool lives in /opt/core/bin and loads libraries from /opt/core/lib */
 #define PROG_PATH "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin"
 #define PROG_LIBS "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/conn/lib"
@@ -1496,6 +1496,8 @@ static int diag_listed(const char *path) {         /* path is exactly one of the
     return 0;
 }
 
+#include "deck_englogs.h"
+
 /* ---- NBTFoundry packages and restart (Deck >= 1.4.0) ----------------------------------------------------------
  * NDKNBT1 (built by nbte.online from NBTFoundry's published, signed releases; open-licence packages only):
  *   "NDKNBT1\n" | kind u8 (1 = NBT Manager release .nbtr, 2 = application .nbt) | id[32] | version[16] |
@@ -2027,6 +2029,11 @@ static void handle_authed(const Pkt *p, const uint8_t *raw, unsigned n) {
         respond_slice(p, 0, 0, path, off, k, nn, s);
         return;
     }
+    case NDK_ENGLOGS:
+    case NDK_ENGLOG_READ:
+    case NDK_ENGLOG_DONE:
+        englog_packet(p, k, nn, s);
+        return;
     case NDK_UNPAIR: {
         uint8_t key[32];
         memcpy(key, c->key, 32);
@@ -2284,11 +2291,11 @@ static void cloud_start(void) {
     g_cl.sent_pair = pair_left > 0;
     snprintf(g_cl.sent_want, sizeof g_cl.sent_want, "%s", g_aa.want);   /* "catalog" | "install ID": letters, no CR LF */
     int h = snprintf(g_cl.req, 512, "POST /v1/hu/sync HTTP/1.0\r\nHost: %s\r\nUser-Agent: nbtdeck/" DECK_VERSION
-                     "\r\nX-Box: %s\r\nX-Box-Key: %s\r\nX-Deck: " DECK_VERSION "\r\nX-Pair: %ld\r\n%s%s%s"
+                     "\r\nX-Box: %s\r\nX-Box-Key: %s\r\nX-Deck: " DECK_VERSION "\r\nX-Pair: %ld\r\n%s%s%s%s"
                      "Connection: keep-alive\r\n"
                      "Content-Type: application/octet-stream\r\nContent-Length: %u\r\n\r\n",
                      g_cl.host, g_cl.box, g_cl.key, pair_left, g_cl.sent_want[0] ? "X-Want: " : "", g_cl.sent_want,
-                     g_cl.sent_want[0] ? "\r\n" : "", g_cl.outn);
+                     g_cl.sent_want[0] ? "\r\n" : "", englog_waiting() ? "X-Logs: 1\r\n" : "", g_cl.outn);
     memcpy(g_cl.req + h, g_cl.out, g_cl.outn);    /* responses made while this sync runs go with the next one */
     g_cl.reqn = (unsigned)h + g_cl.outn;
     g_cl.reqhdr = (unsigned)h;

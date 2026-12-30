@@ -1,7 +1,7 @@
 {
-  "version": "1.6.51",
-  "sha256": "7f0d19c8173ca8365311159e707a414d2c46c4b37320637b4c041ceb3408e9a4",
-  "walked": "2026-12-29",
+  "version": "1.6.52",
+  "sha256": "0f58b41f69174908b62ab5228690bf34206b8dadb5e2822e4f61764b2d5c5113",
+  "walked": "2026-12-30",
   "pressed": [
     "Review queue",
     "button 700, its text comes from the app",

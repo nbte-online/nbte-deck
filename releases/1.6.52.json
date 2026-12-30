@@ -1,0 +1,15 @@
+{
+  "name": "Deck",
+  "version": "1.6.52",
+  "sha256": "0f58b41f69174908b62ab5228690bf34206b8dadb5e2822e4f61764b2d5c5113",
+  "bytes": 1016866,
+  "files": 16,
+  "released": "2026-12-30",
+  "notes": [
+    "Sends the engine logs of Engine Monitor to your page on nbte.online."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "af89a8568e1c6a411e48a992cce490b813de4b55"
+}

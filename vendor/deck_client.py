@@ -46,6 +46,7 @@ HEROES, HERO_READ = 0x18, 0x19                 # read-only hero pictures, Deck >
 LOGS, LOG_READ = 0x1A, 0x1B                    # Diag logs, Deck >= 1.4.0 with the Diag app installed
 RESTART = 0x1C                                 # Deck >= 1.4.0 ("can restart" in INFO): asks, then restarts the unit
 QUEUE = 0x1D                                   # Deck >= 1.5.0 ("can queue"): one list ticked on the screen, one Approve
+ENGLOGS, ENGLOG_READ, ENGLOG_DONE = 0x1F, 0x20, 0x21      # Deck >= 1.6.52: engine logs sent by the owner from the car
 OK, NOT_ALLOWED, BUSY, PENDING, DENIED, UNKNOWN_CLIENT = 0, 1, 2, 3, 4, 5
 BAD_NAME, TOO_BIG, BAD_REQUEST, BAD_PACKAGE, FAILED, BAD_MAC, REPLAY, NO_SESSION = 6, 7, 8, 9, 10, 11, 12, 13
 STATUS_NAMES = {0: "ok", 1: "not allowed", 2: "busy", 3: "pending", 4: "denied", 5: "not paired", 6: "bad name",
@@ -452,6 +453,28 @@ def log_read(link, path, limit=256 * 1024, window=1):
     """The last ~limit bytes of one listed log -> {"text", "size", "start"} (start > 0: the head was cut)."""
     data, total, start = _slices_from(link, LOG_READ, path.encode("ascii", "replace"), window, limit)
     return {"text": data.decode("utf-8", "replace"), "size": total, "start": start}
+
+
+def engine_logs(link, window=1):
+    """[{name, size}] of the engine logs their owner sent from the car (Engine Monitor), not taken yet."""
+    out = []
+    for line in _slices(link, ENGLOGS, b"", window).decode("ascii", "replace").splitlines():
+        size, _, name = line.partition(" ")
+        if size.isdigit() and name:
+            out.append({"name": name, "size": int(size)})
+    return out
+
+
+def engine_log_read(link, name, window=1):
+    """The whole engine log as bytes."""
+    return _slices(link, ENGLOG_READ, name.encode("ascii", "replace"), window)
+
+
+def engine_log_done(link, name, size):
+    """Tells the car this log is stored: Deck moves it out of the folder of logs to send."""
+    st, body = link.call(ENGLOG_DONE, struct.pack("<I", size) + name.encode("ascii", "replace"))
+    if st != OK:
+        raise DeckError("%s: %s" % (STATUS_NAMES.get(st, st), body.decode("ascii", "replace")))
 
 
 # ---- config --------------------------------------------------------------------------------------------------

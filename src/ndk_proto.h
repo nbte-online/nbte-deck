@@ -57,6 +57,8 @@ enum {
     NDK_RESTART = 0x1C,                    /* Deck >= 1.4.0: ask on the screen, then restart the head unit */
     NDK_QUEUE = 0x1D,                      /* Deck >= 1.5.0: a list of actions, ticked / unticked on the screen */
     NDK_CATALOG = 0x1E,                    /* Deck >= 1.6.0: the account's catalog for the car's Add apps screen */
+    /* Deck >= 1.6.52: engine logs their owner sent from the car (Engine Monitor, "Send to nbte.online") */
+    NDK_ENGLOGS = 0x1F, NDK_ENGLOG_READ = 0x20, NDK_ENGLOG_DONE = 0x21,
     NDK_RESPONSE = 0x80
 };
 

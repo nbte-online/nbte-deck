@@ -32,6 +32,8 @@ within five seconds. Pair new device is also on the main screen.
   Installed apps have Update and Remove actions. Confirm removal with a second press. While an app is being
   installed or updated its button shows the progress ("Updating 15%"), then "Installed" or "Updated".
 - The **More themes** button of the Themes app opens the same list with themes only (1.6.51).
+- Engine Monitor's logs marked *Send to nbte.online* go to the car owner's account on the site (1.6.52). App Installer
+  serves only that folder and only names Engine Monitor makes; a sent log moves to `sent/`. In the emulator.
 - Settings > App store view switches Add apps between the list and tiles (1.6.42). Tiles are a page with an icon, a
   name and a status per app, shown by the Browser app; a press opens the same native card, which does the work. The
   Options button on the page leads to Settings. Without Browser or its engine Add apps stays a list. The choice is
